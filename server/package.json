@@ -1,0 +1,14 @@
+{
+  "name": "vaultkeep-ng-server",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node server.js",
+    "start": "node server.js",
+    "admin:seed": "node scripts/populate-admin.js"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.7"
+  }
+}

@@ -1,0 +1,30 @@
+# Dependencies and generated frontend output
+node_modules/
+frontend/.next/
+frontend/.next-dev-*/
+frontend/out/
+frontend/coverage/
+.turbo/
+
+# Local secrets and environment configuration
+.env
+.env.*
+!.env.example
+!.env.local.example
+!**/.env.example
+!**/.env.local.example
+
+# Built agents, Restic binaries, and other generated artifacts
+dist/
+*.exe
+*.test
+*.tsbuildinfo
+
+# Local tooling and logs
+.DS_Store
+.vercel/
+.netlify/
+*.log
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
