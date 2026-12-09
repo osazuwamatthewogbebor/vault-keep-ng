@@ -1,11 +1,20 @@
 import { expect, test } from "@playwright/test";
 
-const PASSPHRASE = "correct horse battery staple";
 const DEVICE_ID = "1e994a12-2d63-44c8-8d5e-4a79c3ef93bb";
 const USER_ID = "user-e2e";
 type BackupMetadata = { snapshot: string; key: string; files: Array<{ name: string; sha256: string; iv: number[] }> };
 
+async function expectDialogWithinViewport(page: import("@playwright/test").Page, name: string) {
+  const bounds = await page.getByRole("dialog", { name }).evaluate((element) => {
+    const rect = element.getBoundingClientRect();
+    return { left: rect.left, right: rect.right, viewportWidth: window.innerWidth };
+  });
+  expect(bounds.left).toBeGreaterThanOrEqual(0);
+  expect(bounds.right).toBeLessThanOrEqual(bounds.viewportWidth);
+}
+
 test("browser quick backup encrypts, stores, and restores a file", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
   let deviceExists = false;
   let storedCiphertext: Buffer | null = null;
   let uploadedObjectKey = "";
@@ -163,26 +172,39 @@ test("browser quick backup encrypts, stores, and restores a file", async ({ page
   });
 
   await page.goto("/dashboard");
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"], {
+    origin: new URL(page.url()).origin,
+  });
   await expect(page.getByText("No computers enrolled yet.")).toBeVisible();
 
   await page.getByRole("button", { name: "Protect a computer" }).click();
   await expect(page.getByText("VK-E2E1-0001")).toBeVisible();
   await page.getByRole("tab", { name: "Browser Backup" }).click();
   await expect(page.getByRole("button", { name: "Quick Backup Now" })).toBeEnabled();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 
   const fileChooserPromise = page.waitForEvent("filechooser");
-  const passphrasePromise = page.waitForEvent("dialog").then((dialog) => {
-    expect(dialog.type()).toBe("prompt");
-    expect(dialog.message()).toContain("Create a passphrase");
-    return dialog.accept(PASSPHRASE);
-  });
   await page.getByRole("button", { name: "Quick Backup Now" }).click();
   await (await fileChooserPromise).setFiles({
     name: "notes.txt",
     mimeType: "text/plain",
     buffer: Buffer.from("encrypted browser backup test payload"),
   });
-  await passphrasePromise;
+  await expect(page.getByRole("heading", { name: "Create backup passphrase" })).toBeVisible();
+  await expectDialogWithinViewport(page, "Create backup passphrase");
+  await expect(page.locator("[aria-labelledby='action-modal-title']")).toHaveAttribute("aria-hidden", "true");
+  expect(await page.locator("main").evaluate((element) => Boolean(element.closest("[inert]")))).toBe(true);
+  await page.getByRole("button", { name: "Use passphrase" }).focus();
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("button", { name: "Cancel passphrase entry" })).toBeFocused();
+  await page.getByRole("button", { name: "Generate secure passphrase" }).click();
+  const passphraseInput = page.locator("#backup-passphrase");
+  const passphrase = await passphraseInput.inputValue();
+  expect(passphrase).toMatch(/^[a-f0-9]{64}$/);
+  await page.getByRole("button", { name: "Copy passphrase" }).click();
+  await expect(page.getByRole("button", { name: "Copied" })).toBeVisible();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(passphrase);
+  await page.getByRole("button", { name: "Use passphrase" }).click();
   await expect(page.getByText("Quick Backup Completed")).toBeVisible({ timeout: 30_000 });
 
   expect(storedCiphertext).not.toBeNull();
@@ -193,15 +215,23 @@ test("browser quick backup encrypts, stores, and restores a file", async ({ page
   expect(savedMetadata.key).not.toContain("encrypted browser backup test payload");
   await page.getByRole("button", { name: "Done" }).click();
 
-  let promptCount = 0;
-  page.on("dialog", async (dialog) => {
-    expect(dialog.type()).toBe("prompt");
-    promptCount += 1;
-    if (promptCount === 1) await dialog.accept(savedMetadata.snapshot);
-    else await dialog.accept(PASSPHRASE);
-  });
-  await page.getByRole("button", { name: "Quick Restore", exact: true }).click();
+  const quickRestoreButton = page.getByRole("button", { name: "Quick Restore", exact: true });
+  await quickRestoreButton.click();
+  await expectDialogWithinViewport(page, "Quick Restore");
+  await page.keyboard.press("Escape");
+  await expect(quickRestoreButton).toBeFocused();
+  await quickRestoreButton.click();
+  await expectDialogWithinViewport(page, "Quick Restore");
+  await page.getByRole("button", { name: "Continue" }).focus();
+  await page.keyboard.press("Tab");
+  await expect(page.getByLabel("Snapshot ID")).toBeFocused();
+  await page.getByLabel("Snapshot ID").fill(savedMetadata.snapshot);
+  await page.getByRole("button", { name: "Continue" }).click();
+  await expect(page.getByRole("heading", { name: "Enter restore passphrase" })).toBeVisible();
+  await expectDialogWithinViewport(page, "Enter restore passphrase");
+  await page.locator("#backup-passphrase").fill(passphrase);
+  await page.getByRole("button", { name: "Unlock backup" }).click();
   await expect(page.getByText("Quick Restore Completed")).toBeVisible({ timeout: 30_000 });
   expect(restoreObjectFetched).toBe(true);
-  expect(promptCount).toBe(2);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
