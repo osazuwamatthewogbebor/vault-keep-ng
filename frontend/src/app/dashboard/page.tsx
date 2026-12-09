@@ -95,6 +95,7 @@ export default function ClientDashboardPage() {
   const [intervalInput, setIntervalInput] = useState<number>(24);
   const [saving, setSaving] = useState(false);
   const [generatingCode, setGeneratingCode] = useState(false);
+  const [creatingBrowserDevice, setCreatingBrowserDevice] = useState(false);
   const [quickStartOpen, setQuickStartOpen] = useState(false);
   const [quickStartName, setQuickStartName] = useState("");
 
@@ -170,6 +171,7 @@ export default function ClientDashboardPage() {
   } | null>(null);
   const [copied, setCopied] = useState(false);
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [detectedPlatform, setDetectedPlatform] = useState<DetectedPlatform | null>(null);
@@ -197,8 +199,12 @@ export default function ClientDashboardPage() {
   const [deleting, setDeleting] = useState(false);
 
   const flash = (ok: boolean, text: string) => {
+    if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
     setNotice({ ok, text });
-    setTimeout(() => setNotice(null), 5000);
+    noticeTimerRef.current = setTimeout(() => {
+      setNotice(null);
+      noticeTimerRef.current = null;
+    }, 5000);
   };
 
   const stopPolling = () => {
@@ -209,7 +215,10 @@ export default function ClientDashboardPage() {
   };
 
   useEffect(() => {
-    return () => stopPolling();
+    return () => {
+      stopPolling();
+      if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+    };
   }, []);
 
   const loadAll = useCallback(async () => {
@@ -348,6 +357,34 @@ export default function ClientDashboardPage() {
     }
   }
 
+  async function ensureBrowserDevice(): Promise<Device | null> {
+    if (activeDevice) return activeDevice;
+    if (creatingBrowserDevice) return null;
+
+    setCreatingBrowserDevice(true);
+    try {
+      const res = await apiCall("/api/device/create", { name: "Browser Backup" });
+      if (!res.device?.id) throw new Error("The server did not return a browser backup device.");
+
+      const device = res.device as Device;
+      setDevices((current) => [device, ...current.filter((item) => item.id !== device.id)]);
+      setSelectedId(device.id);
+      setFolderInput("");
+      setLocalInput("");
+      return device;
+    } catch (e: unknown) {
+      flash(
+        false,
+        e instanceof Error
+          ? `Browser backup is not ready: ${e.message}`
+          : "Browser backup is not ready. Please try again.",
+      );
+      return null;
+    } finally {
+      setCreatingBrowserDevice(false);
+    }
+  }
+
   async function savePaths(e: React.FormEvent) {
     e.preventDefault();
     if (!activeDevice) return;
@@ -440,18 +477,119 @@ export default function ClientDashboardPage() {
   }
 
   // Client-side encryption helpers
+  const PASSPHRASE_MIN_LENGTH = 12;
+  const PBKDF2_ITERATIONS = 310_000;
+
+  type WrappedKeyEnvelope = {
+    version: 1;
+    algorithm: "AES-GCM-256";
+    kdf: "PBKDF2-SHA-256";
+    iterations: number;
+    salt: string;
+    iv: string;
+    ciphertext: string;
+  };
+
+  function bytesToBase64(bytes: Uint8Array) {
+    let binary = "";
+    for (let index = 0; index < bytes.length; index += 1) binary += String.fromCharCode(bytes[index]);
+    return btoa(binary);
+  }
+
+  function base64ToBytes(value: string) {
+    const binary = atob(value);
+    return Uint8Array.from(binary, (character) => character.charCodeAt(0));
+  }
+
   async function generateKey() {
     return crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, true, ["encrypt", "decrypt"]);
   }
 
-  async function exportKey(key: CryptoKey) {
-    const raw = await crypto.subtle.exportKey("raw", key);
-    return btoa(String.fromCharCode(...new Uint8Array(raw)));
+  async function deriveWrappingKey(passphrase: string, salt: Uint8Array, iterations: number) {
+    const material = await crypto.subtle.importKey(
+      "raw",
+      new TextEncoder().encode(passphrase),
+      "PBKDF2",
+      false,
+      ["deriveKey"],
+    );
+    return crypto.subtle.deriveKey(
+      { name: "PBKDF2", salt: salt as unknown as BufferSource, iterations, hash: "SHA-256" },
+      material,
+      { name: "AES-GCM", length: 256 },
+      false,
+      ["encrypt", "decrypt"],
+    );
   }
 
-  async function importKey(base64: string) {
-    const raw = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
-    return crypto.subtle.importKey("raw", raw, { name: "AES-GCM" }, true, ["encrypt", "decrypt"]);
+  async function wrapKeyWithPassphrase(key: CryptoKey, passphrase: string) {
+    if (passphrase.length < PASSPHRASE_MIN_LENGTH) {
+      throw new Error(`Use a passphrase with at least ${PASSPHRASE_MIN_LENGTH} characters.`);
+    }
+
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const wrappingKey = await deriveWrappingKey(passphrase, salt, PBKDF2_ITERATIONS);
+    const rawKey = new Uint8Array(await crypto.subtle.exportKey("raw", key));
+    const ciphertext = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, wrappingKey, rawKey));
+
+    const envelope: WrappedKeyEnvelope = {
+      version: 1,
+      algorithm: "AES-GCM-256",
+      kdf: "PBKDF2-SHA-256",
+      iterations: PBKDF2_ITERATIONS,
+      salt: bytesToBase64(salt),
+      iv: bytesToBase64(iv),
+      ciphertext: bytesToBase64(ciphertext),
+    };
+    return JSON.stringify(envelope);
+  }
+
+  async function unwrapKeyWithPassphrase(serializedEnvelope: string, passphrase: string) {
+    if (passphrase.length < PASSPHRASE_MIN_LENGTH) {
+      throw new Error(`Use the passphrase created during backup (at least ${PASSPHRASE_MIN_LENGTH} characters).`);
+    }
+
+    let envelope: WrappedKeyEnvelope;
+    try {
+      envelope = JSON.parse(serializedEnvelope) as WrappedKeyEnvelope;
+    } catch {
+      throw new Error("This backup does not contain a valid passphrase-wrapped key.");
+    }
+
+    if (
+      envelope.version !== 1 ||
+      envelope.algorithm !== "AES-GCM-256" ||
+      envelope.kdf !== "PBKDF2-SHA-256" ||
+      !Number.isSafeInteger(envelope.iterations) ||
+      envelope.iterations < 100_000
+    ) {
+      throw new Error("This backup uses an unsupported key-wrapping format.");
+    }
+
+    try {
+      const salt = base64ToBytes(envelope.salt);
+      const iv = base64ToBytes(envelope.iv);
+      const ciphertext = base64ToBytes(envelope.ciphertext);
+      const wrappingKey = await deriveWrappingKey(passphrase, salt, envelope.iterations);
+      const rawKey = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, wrappingKey, ciphertext);
+      return crypto.subtle.importKey("raw", rawKey, { name: "AES-GCM" }, true, ["encrypt", "decrypt"]);
+    } catch {
+      throw new Error("The passphrase is incorrect or the wrapped key is corrupted.");
+    }
+  }
+
+  function requestPassphrase(mode: "create" | "restore") {
+    const message =
+      mode === "create"
+        ? `Create a passphrase for this browser backup. You will need it to restore the files. Use at least ${PASSPHRASE_MIN_LENGTH} characters.`
+        : "Enter the passphrase used when this browser backup was created.";
+    const passphrase = window.prompt(message);
+    if (passphrase === null) throw new Error("A passphrase is required to continue.");
+    if (passphrase.length < PASSPHRASE_MIN_LENGTH) {
+      throw new Error(`Use a passphrase with at least ${PASSPHRASE_MIN_LENGTH} characters.`);
+    }
+    return passphrase;
   }
 
   async function encryptFile(file: File, key: CryptoKey): Promise<{ ciphertext: ArrayBuffer; iv: Uint8Array; sha256: string }> {
@@ -475,7 +613,9 @@ export default function ClientDashboardPage() {
   }
 
   async function quickBackup() {
-    if (!activeDevice) return;
+    const device = await ensureBrowserDevice();
+    if (!device) return;
+
     const input = document.createElement("input");
     input.type = "file";
     input.multiple = true;
@@ -494,24 +634,25 @@ export default function ClientDashboardPage() {
       try {
         // Generate encryption key
         const key = await generateKey();
-        const keyB64 = await exportKey(key);
+        const passphrase = requestPassphrase("create");
+        const wrappedKey = await wrapKeyWithPassphrase(key, passphrase);
 
-        // Store key in device metadata (for recovery)
+        // Store only the passphrase-wrapped key envelope in device metadata.
         const snap = `vk-browser-${Date.now()}`;
         const results = [];
 
         for (const file of files) {
           const { ciphertext, iv, sha256 } = await encryptFile(file, key);
-          const objectKey = `${activeDevice.id}/${snap}/${file.name}`;
+          const objectKey = `${device.id}/${snap}/${file.name}`;
           await uploadToCloud(objectKey, ciphertext, file.type || "application/octet-stream");
           results.push({ name: file.name, size: file.size, sha256, iv: Array.from(iv) });
         }
 
         // Store metadata in Supabase
         await apiCall("/api/quick-backup", {
-          device: activeDevice.id,
+          device: device.id,
           snapshot: snap,
-          key: keyB64,
+          key: wrappedKey,
           files: results,
         });
 
@@ -521,7 +662,7 @@ export default function ClientDashboardPage() {
           kind: "backup",
           ok: true,
           snapshot: snap,
-          detail: `Uploaded ${files.length} file(s). Encryption key saved for recovery.`,
+          detail: `Uploaded ${files.length} file(s). Your passphrase is required for restore. VaultKeep never receives it.`,
         });
         await loadAll();
       } catch (err: unknown) {
@@ -554,8 +695,8 @@ export default function ClientDashboardPage() {
         throw new Error("No files found in this snapshot");
       }
 
-      // Import the encryption key
-      const cryptoKey = await importKey(key);
+      const passphrase = requestPassphrase("restore");
+      const cryptoKey = await unwrapKeyWithPassphrase(key, passphrase);
 
       setActionModal({
         title: "Quick Restore (Browser)",
@@ -572,16 +713,16 @@ export default function ClientDashboardPage() {
         if (!downloadRes.ok) throw new Error(`Download failed for ${file.name}`);
         const ciphertext = await downloadRes.arrayBuffer();
         
-        // Decrypt
-        const iv = new Uint8Array(file.iv);
-        const data = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, cryptoKey, ciphertext);
-        
         // Verify SHA-256
         const hashBuffer = await crypto.subtle.digest("SHA-256", ciphertext);
         const sha256 = Array.from(new Uint8Array(hashBuffer)).map((b) => b.toString(16).padStart(2, "0")).join("");
         if (sha256 !== file.sha256) {
           throw new Error(`SHA-256 mismatch for ${file.name}`);
         }
+
+        // Decrypt only after the ciphertext integrity check passes.
+        const iv = new Uint8Array(file.iv);
+        const data = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, cryptoKey, ciphertext);
 
         // Trigger download
         const blob = new Blob([data], { type: "application/octet-stream" });
@@ -757,14 +898,27 @@ export default function ClientDashboardPage() {
       <main className="mx-auto max-w-6xl space-y-6 px-4 py-8 pb-16 sm:px-6">
         {notice && (
           <div
-            role="status"
-            className={`rounded-lg border px-4 py-3 text-sm font-medium ${
+            role={notice.ok ? "status" : "alert"}
+            aria-live={notice.ok ? "polite" : "assertive"}
+            className={`fixed bottom-4 right-4 z-50 flex max-w-md items-start gap-3 rounded-lg border px-4 py-3 text-sm font-medium shadow-lg ${
               notice.ok
                 ? "border-sb-brandBorder bg-sb-brandSurface text-sb-brandText"
                 : "border-red-200 bg-red-50 text-red-900"
             }`}
           >
-            {notice.text}
+            <span className="flex-1">{notice.text}</span>
+            <button
+              type="button"
+              onClick={() => {
+                if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+                noticeTimerRef.current = null;
+                setNotice(null);
+              }}
+              className="rounded p-0.5 opacity-70 hover:opacity-100"
+              aria-label="Dismiss notification"
+            >
+              <X className="h-4 w-4" />
+            </button>
           </div>
         )}
 
@@ -847,7 +1001,10 @@ export default function ClientDashboardPage() {
                     type="button"
                     role="tab"
                     aria-selected={enrollView === item.id}
-                    onClick={() => setEnrollView(item.id)}
+                    onClick={() => {
+                      setEnrollView(item.id);
+                      if (item.id === "browser") void ensureBrowserDevice();
+                    }}
                     className={`rounded-md px-4 py-2 text-sm font-semibold transition-colors ${
                       enrollView === item.id
                         ? "border border-sb-borderStrong bg-sb-surface100 text-sb-fg shadow-sm"
@@ -940,11 +1097,11 @@ export default function ClientDashboardPage() {
                 </p>
                 <div className="mt-4 flex items-center gap-2">
                   <button
-                    onClick={() => { if (activeDevice) quickBackup(); else flash(false, "Create a device first"); }}
-                    disabled={!activeDevice}
+                    onClick={() => void quickBackup()}
+                    disabled={creatingBrowserDevice}
                     className="sb-btn-primary bg-sb-brand/90 hover:bg-sb-brand border-sb-brand"
                   >
-                    <Upload className="h-4 w-4" /> Quick Backup Now
+                    <Upload className="h-4 w-4" /> {creatingBrowserDevice ? "Preparing backup" : "Quick Backup Now"}
                   </button>
                   <button
                     onClick={() => {
