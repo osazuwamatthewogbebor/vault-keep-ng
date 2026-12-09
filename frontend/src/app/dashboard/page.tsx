@@ -24,7 +24,7 @@ import {
 } from "lucide-react";
 import Navbar from "@/components/Navbar";
 import { DashboardSkeleton, Spinner } from "@/components/Loading";
-import { supabase, apiCall, API_URL } from "@/lib/supabase";
+import { supabase, apiCall, apiUpload, apiDownload, API_URL } from "@/lib/supabase";
 import {
   detectClientPlatform,
   expectedAgentBinary,
@@ -601,15 +601,12 @@ export default function ClientDashboardPage() {
     return { ciphertext, iv, sha256 };
   }
 
-  async function uploadToCloud(objectKey: string, data: ArrayBuffer, contentType: string) {
-    const presignRes = await apiCall("/api/storage/presign", { key: objectKey, contentType });
-    const response = await fetch(presignRes.signedUrl, {
-      method: "PUT",
-      body: data,
-      headers: { "Content-Type": contentType },
+  async function uploadToCloud(deviceId: string, objectKey: string, data: ArrayBuffer, contentType: string) {
+    await apiUpload("/api/storage/upload", data, {
+      device: deviceId,
+      key: objectKey,
+      contentType,
     });
-    if (!response.ok) throw new Error(`Upload failed: ${response.status}`);
-    return presignRes;
   }
 
   async function quickBackup() {
@@ -644,7 +641,7 @@ export default function ClientDashboardPage() {
         for (const file of files) {
           const { ciphertext, iv, sha256 } = await encryptFile(file, key);
           const objectKey = `${device.id}/${snap}/${file.name}`;
-          await uploadToCloud(objectKey, ciphertext, file.type || "application/octet-stream");
+          await uploadToCloud(device.id, objectKey, ciphertext, file.type || "application/octet-stream");
           results.push({ name: file.name, size: file.size, sha256, iv: Array.from(iv) });
         }
 
@@ -708,10 +705,10 @@ export default function ClientDashboardPage() {
       // Create a zip or download each file
       for (const file of files) {
         const objectKey = `${activeDevice.id}/${snapshot}/${file.name}`;
-        const presignRes = await apiCall("/api/storage/presign-get", { key: objectKey });
-        const downloadRes = await fetch(presignRes.signedUrl);
-        if (!downloadRes.ok) throw new Error(`Download failed for ${file.name}`);
-        const ciphertext = await downloadRes.arrayBuffer();
+        const ciphertext = await apiDownload("/api/storage/download", {
+          device: activeDevice.id,
+          key: objectKey,
+        });
         
         // Verify SHA-256
         const hashBuffer = await crypto.subtle.digest("SHA-256", ciphertext);
