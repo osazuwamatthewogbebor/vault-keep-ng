@@ -112,76 +112,76 @@ export default function AdminDashboardPage() {
   const tenantNames = new Map(tenants.map((t) => [t.id, t.org || t.id.slice(0, 8)]));
 
   return (
-    <div className="min-h-screen bg-white text-vk-ink">
+    <div className="min-h-screen bg-sb-bgAlt text-sb-fg">
       <Navbar orgName={me?.org || "Admin"} isAdmin loggedIn />
 
-      <main className="mx-auto max-w-6xl space-y-6 px-4 pb-16 sm:px-6">
-        {/* Zero-Knowledge Notice */}
-        <div className="flex items-center justify-between rounded-2xl bg-vk-stone px-5 py-3 text-xs text-vk-muted">
+      <main className="mx-auto max-w-6xl space-y-6 px-4 py-8 pb-16 sm:px-6">
+        <div className="sb-card flex items-center justify-between px-5 py-3.5 text-sm text-sb-fgLight">
           <span className="flex items-center gap-2">
-            <Lock className="h-3.5 w-3.5 text-vk-teal" />
-            Metadata only — client encryption keys and file contents never reach VaultKeep.
+            <Lock className="h-4 w-4 text-sb-brandText" />
+            Metadata only: client encryption keys and file contents never reach VaultKeep.
           </span>
-          <span className="font-semibold text-vk-teal">Live</span>
+          <span className="inline-flex items-center gap-1.5 font-semibold text-sb-brandText">
+            <span className="h-2 w-2 rounded-full bg-sb-brand" />
+            Live
+          </span>
         </div>
 
-        {/* 3 Clean Metric Cards */}
         <section className="grid gap-4 sm:grid-cols-3">
-          <div className="rounded-card bg-vk-teal p-6 text-white">
-            <div className="text-xs text-white/75">Businesses</div>
-            <div className="mt-2 text-3xl font-bold">{tenants.length}</div>
+          <div className="sb-card p-6">
+            <div className="text-sm font-medium text-sb-fgMuted">Businesses</div>
+            <div className="mt-2 text-3xl font-semibold tracking-tight text-sb-fg sm:text-4xl">{tenants.length}</div>
           </div>
-          <div className="rounded-card bg-vk-sage p-6 text-vk-ink">
-            <div className="text-xs text-vk-ink/70">Enrolled Devices</div>
-            <div className="mt-2 text-3xl font-bold">{devices.length}</div>
+          <div className="sb-card p-6">
+            <div className="text-sm font-medium text-sb-fgMuted">Enrolled Devices</div>
+            <div className="mt-2 text-3xl font-semibold tracking-tight text-sb-fg sm:text-4xl">{devices.length}</div>
           </div>
-          <div className="rounded-card bg-vk-stone p-6 text-vk-ink">
-            <div className="text-xs text-vk-muted">Silent &gt; 24h</div>
-            <div className="mt-2 text-3xl font-bold">{staleCount}</div>
+          <div className="sb-card p-6">
+            <div className="text-sm font-medium text-sb-fgMuted">Silent &gt; 24h</div>
+            <div className="mt-2 text-3xl font-semibold tracking-tight text-sb-fg sm:text-4xl">{staleCount}</div>
           </div>
         </section>
 
-        {/* Tenant Devices Table */}
-        <section className="overflow-hidden rounded-card border border-vk-border bg-white">
-          <div className="border-b border-vk-border bg-vk-stone px-6 py-3.5 text-xs font-semibold text-vk-muted">
+        <section className="sb-card overflow-hidden">
+          <div className="border-b border-sb-border bg-sb-bgAlt px-6 py-3.5 text-sm font-semibold text-sb-fgLight">
             All Tenant Devices
           </div>
           <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="border-b border-vk-border text-vk-muted">
+            <table className="w-full text-left text-sm">
+              <thead className="border-b border-sb-border text-sb-fgMuted">
                 <tr>
-                  <th className="px-5 py-3 font-medium">Business</th>
-                  <th className="px-5 py-3 font-medium">Device</th>
-                  <th className="px-5 py-3 font-medium">OS</th>
-                  <th className="px-5 py-3 font-medium">Last Ping</th>
-                  <th className="px-5 py-3 font-medium">Status</th>
-                  <th className="px-5 py-3 text-right font-medium">Access</th>
+                  <th className="px-5 py-3.5 font-medium">Business</th>
+                  <th className="px-5 py-3.5 font-medium">Device</th>
+                  <th className="px-5 py-3.5 font-medium">OS</th>
+                  <th className="px-5 py-3.5 font-medium">Last Ping</th>
+                  <th className="px-5 py-3.5 font-medium">Status</th>
+                  <th className="px-5 py-3.5 text-right font-medium">Access</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-vk-border">
+              <tbody className="divide-y divide-sb-border">
                 {devices.map((d) => {
                   const stale = new Date(d.seen).getTime() < staleCutoff;
                   return (
-                    <tr key={d.id}>
-                      <td className="px-5 py-3.5 font-semibold">
+                    <tr key={d.id} className="hover:bg-sb-bgAlt/80">
+                      <td className="px-5 py-3.5 font-semibold text-sb-fg">
                         {tenantNames.get(d.user_id) || "Workspace"}
                       </td>
-                      <td className="px-5 py-3.5">{d.name}</td>
-                      <td className="px-5 py-3.5 text-vk-muted">{d.os}</td>
-                      <td className="px-5 py-3.5 text-vk-muted">
+                      <td className="px-5 py-3.5 text-sb-fgLight">{d.name}</td>
+                      <td className="px-5 py-3.5 text-sb-fgMuted">{d.os}</td>
+                      <td className="px-5 py-3.5 text-sb-fgMuted">
                         {new Date(d.seen).toLocaleString()}
                       </td>
                       <td className="px-5 py-3.5">
                         {d.suspended ? (
-                          <span className="rounded-pill bg-red-50 px-2.5 py-0.5 font-semibold text-vk-err">
+                          <span className="rounded-pill border border-red-200 bg-red-50 px-2.5 py-0.5 text-xs font-semibold text-red-700">
                             Suspended
                           </span>
                         ) : stale ? (
-                          <span className="rounded-pill bg-amber-50 px-2.5 py-0.5 font-semibold text-vk-warn">
+                          <span className="rounded-pill border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-xs font-semibold text-amber-800">
                             Silent
                           </span>
                         ) : (
-                          <span className="rounded-pill bg-vk-sage px-2.5 py-0.5 font-semibold text-vk-teal">
+                          <span className="rounded-pill border border-sb-brandBorder bg-sb-brandSurface px-2.5 py-0.5 text-xs font-semibold text-sb-brandText">
                             Healthy
                           </span>
                         )}
@@ -190,7 +190,7 @@ export default function AdminDashboardPage() {
                         <button
                           onClick={() => toggleSuspend(d.id)}
                           disabled={toggling === d.id}
-                          className="vk-btn-outline py-1 px-3 text-xs"
+                          className="sb-btn-secondary px-3.5 py-1.5 text-sm"
                         >
                           {toggling === d.id && <Spinner />}
                           {d.suspended ? "Reactivate" : "Suspend"}
@@ -204,39 +204,42 @@ export default function AdminDashboardPage() {
           </div>
         </section>
 
-        {/* Global Runs & Audit Trail */}
         <section className="grid gap-6 lg:grid-cols-2">
-          <div className="overflow-hidden rounded-card border border-vk-border bg-white">
-            <div className="border-b border-vk-border bg-vk-stone px-6 py-3.5 text-xs font-semibold text-vk-muted">
+          <div className="sb-card overflow-hidden">
+            <div className="border-b border-sb-border bg-sb-bgAlt px-6 py-3.5 text-sm font-semibold text-sb-fgLight">
               Recent Runs
             </div>
-            <div className="divide-y divide-vk-border text-xs">
+            <div className="divide-y divide-sb-border text-sm">
               {runs.map((r) => (
-                <div key={r.id} className="flex items-center justify-between px-5 py-3">
+                <div key={r.id} className="flex items-center justify-between gap-3 px-5 py-3.5">
                   <div className="flex items-center gap-2.5">
                     {r.ok ? (
-                      <CheckCircle2 className="h-4 w-4 text-vk-ok" />
+                      <CheckCircle2 className="h-4 w-4 shrink-0 text-sb-brandText" />
                     ) : (
-                      <XCircle className="h-4 w-4 text-vk-err" />
+                      <XCircle className="h-4 w-4 shrink-0 text-sb-err" />
                     )}
-                    <span className="font-medium capitalize">{r.kind}</span>
-                    <span className="text-vk-muted">{r.detail}</span>
+                    <span className="font-medium capitalize text-sb-fg">{r.kind}</span>
+                    <span className="text-sb-fgLight">{r.detail}</span>
                   </div>
-                  <span className="text-vk-muted">{new Date(r.at).toLocaleTimeString()}</span>
+                  <span className="shrink-0 text-sb-fgMuted">
+                    {new Date(r.at).toLocaleTimeString()}
+                  </span>
                 </div>
               ))}
             </div>
           </div>
 
-          <div className="overflow-hidden rounded-card border border-vk-border bg-white">
-            <div className="border-b border-vk-border bg-vk-stone px-6 py-3.5 text-xs font-semibold text-vk-muted">
+          <div className="sb-card overflow-hidden">
+            <div className="border-b border-sb-border bg-sb-bgAlt px-6 py-3.5 text-sm font-semibold text-sb-fgLight">
               Audit Log
             </div>
-            <div className="divide-y divide-vk-border text-xs">
+            <div className="divide-y divide-sb-border text-sm">
               {audits.map((a) => (
-                <div key={a.id} className="flex items-center justify-between px-5 py-3">
-                  <span>{a.what}</span>
-                  <span className="text-vk-muted">{new Date(a.at).toLocaleTimeString()}</span>
+                <div key={a.id} className="flex items-center justify-between gap-3 px-5 py-3.5">
+                  <span className="text-sb-fgLight">{a.what}</span>
+                  <span className="shrink-0 text-sb-fgMuted">
+                    {new Date(a.at).toLocaleTimeString()}
+                  </span>
                 </div>
               ))}
             </div>

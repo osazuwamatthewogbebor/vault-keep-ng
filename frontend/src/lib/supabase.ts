@@ -9,7 +9,7 @@ export const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:3001
 export async function apiCall(path: string, body?: Record<string, unknown>) {
   const { data } = await supabase.auth.getSession();
   const token = data.session?.access_token;
-  if (!token) throw new Error("Not signed in");
+  if (!token) throw new Error("Please sign in to continue.");
 
   let res: Response;
   try {
@@ -23,10 +23,10 @@ export async function apiCall(path: string, body?: Record<string, unknown>) {
     });
   } catch {
     throw new Error(
-      `Cannot reach the VaultKeep API at ${API_URL}. Start the API with "npm run dev" from the project root and check server/.env.`,
+      "Unable to reach the VaultKeep service right now. Please check your connection and try again shortly.",
     );
   }
   const json = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(json.error || `Error (${res.status})`);
+  if (!res.ok) throw new Error(json.error || `Request failed (${res.status}).`);
   return json;
 }

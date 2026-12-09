@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
@@ -14,19 +15,35 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"time"
 )
 
-type Config struct{ URL, Token, Key, Cloud, AwsID, AwsKey, Folder, Local, Last string }
+type Config struct {
+	URL, Token, Key, Cloud, AwsID, AwsKey, AwsRegion, Folder, Local, Last string
+	IntervalHours                                                         int
+	LastBackupAt                                                          int64
+}
+
 type Cmd struct{ Kind, Snapshot string }
+
 type Manifest struct {
 	Folder string
 	Files  map[string]string
 }
 
 var cfg Config
+var b2RegionPattern = regexp.MustCompile(`s3\.([a-z0-9-]+)\.backblazeb2\.com`)
+
+func extractB2Region(repo string) string {
+	m := b2RegionPattern.FindStringSubmatch(strings.ToLower(repo))
+	if len(m) == 2 {
+		return m[1]
+	}
+	return ""
+}
 
 func dir() string {
 	if runtime.GOOS == "windows" {
@@ -62,7 +79,7 @@ func post(path string, in, out any) error {
 	return nil
 }
 
-func restic(repo string, args ...string) error {
+func resticCmd(repo string, args ...string) *exec.Cmd {
 	self, _ := os.Executable()
 	if real, err := filepath.EvalSymlinks(self); err == nil {
 		self = real
@@ -72,12 +89,44 @@ func restic(repo string, args ...string) error {
 		exe += ".exe"
 	}
 	c := exec.Command(exe, append([]string{"-r", repo}, args...)...)
-	c.Env = append(os.Environ(), "RESTIC_PASSWORD="+cfg.Key, "AWS_ACCESS_KEY_ID="+cfg.AwsID,
-		"AWS_SECRET_ACCESS_KEY="+cfg.AwsKey, "RESTIC_CACHE_DIR="+filepath.Join(dir(), "cache"))
-	if out, err := c.CombinedOutput(); err != nil {
-		return fmt.Errorf("%v: %s", err, out)
+	hideWindow(c)
+	env := append(os.Environ(),
+		"RESTIC_PASSWORD="+cfg.Key,
+		"AWS_ACCESS_KEY_ID="+cfg.AwsID,
+		"AWS_SECRET_ACCESS_KEY="+cfg.AwsKey,
+		"RESTIC_CACHE_DIR="+filepath.Join(dir(), "cache"),
+	)
+	if strings.HasPrefix(repo, "s3:") {
+		region := cfg.AwsRegion
+		if region == "" {
+			region = extractB2Region(repo)
+		}
+		if region != "" {
+			env = append(env, "AWS_DEFAULT_REGION="+region, "AWS_REGION="+region)
+		}
+	} else if strings.HasPrefix(repo, "b2:") {
+		env = append(env, "B2_ACCOUNT_ID="+cfg.AwsID, "B2_ACCOUNT_KEY="+cfg.AwsKey)
+	}
+	c.Env = env
+	return c
+}
+
+func restic(repo string, args ...string) error {
+	if out, err := resticCmd(repo, args...).CombinedOutput(); err != nil {
+		return fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))
 	}
 	return nil
+}
+
+func resticOut(repo string, args ...string) ([]byte, error) {
+	c := resticCmd(repo, args...)
+	var stderr bytes.Buffer
+	c.Stderr = &stderr
+	out, err := c.Output()
+	if err != nil {
+		return nil, fmt.Errorf("%v: %s", err, strings.TrimSpace(stderr.String()))
+	}
+	return out, nil
 }
 
 func repos() (r []string) {
@@ -124,25 +173,56 @@ func hashes(root string) (map[string]string, error) {
 	return m, err
 }
 
-func inside(target, p string) string {
-	return filepath.Join(target, strings.Replace(p, ":", "", 1))
+// Convert an OS path like C:\ClinicRecords into a restic snapshot subpath (/C/ClinicRecords)
+func toSnapSubpath(p string) string {
+	clean := filepath.Clean(p)
+	noColon := strings.Replace(clean, ":", "", 1)
+	slashed := filepath.ToSlash(noColon)
+	if !strings.HasPrefix(slashed, "/") {
+		slashed = "/" + slashed
+	}
+	return slashed
 }
 
+func findManifestSubpath(repo, snap string) string {
+	out, err := resticOut(repo, "snapshots", "--tag", snap, "--json")
+	if err == nil {
+		var snaps []struct {
+			Paths []string `json:"paths"`
+		}
+		if json.Unmarshal(out, &snaps) == nil && len(snaps) > 0 {
+			for _, p := range snaps[len(snaps)-1].Paths {
+				if strings.HasSuffix(strings.ToLower(p), "manifest.json") {
+					return toSnapSubpath(p)
+				}
+			}
+		}
+	}
+	return toSnapSubpath(filepath.Join(dir(), "manifest.json"))
+}
+
+// Pull manifest via restic dump and restore only the protected subfolder into tmp,
+// avoiding Windows parent directory timestamp permission errors (e.g. \C\Users).
 func pull(repo, snap, tmp string) (string, Manifest, error) {
 	var m Manifest
-	if err := restic(repo, "restore", "latest", "--tag", snap, "--target", tmp); err != nil {
+	mfSub := findManifestSubpath(repo, snap)
+	b, err := resticOut(repo, "dump", "--tag", snap, "latest", mfSub)
+	if err != nil {
 		return "", m, err
 	}
-	b, err := os.ReadFile(inside(tmp, filepath.Join(dir(), "manifest.json")))
-	if err == nil {
-		err = json.Unmarshal(b, &m)
+	if err := json.Unmarshal(b, &m); err != nil {
+		return "", m, err
 	}
-	return inside(tmp, m.Folder), m, err
+	folderSub := toSnapSubpath(m.Folder)
+	if err := restic(repo, "restore", "--tag", snap, "latest:"+folderSub, "--target", tmp, "--verify"); err != nil {
+		return "", m, err
+	}
+	return tmp, m, nil
 }
 
 func compare(root string, m Manifest) (bad int) {
 	for rel, want := range m.Files {
-		if fileHash(filepath.Join(root, rel)) != want {
+		if fileHash(filepath.Join(root, filepath.FromSlash(strings.ReplaceAll(rel, "\\", "/")))) != want {
 			bad++
 		}
 	}
@@ -167,7 +247,51 @@ func copyTree(src, dst string) error {
 	})
 }
 
+func handlePickFolder(payload string) {
+	var req struct {
+		ReqID  string `json:"reqId"`
+		Target string `json:"target"`
+	}
+	if json.Unmarshal([]byte(payload), &req) != nil || req.ReqID == "" {
+		return
+	}
+
+	title := "Choose the folder VaultKeep should protect"
+	if req.Target == "local" {
+		title = "Choose a local backup drive or folder"
+	}
+	chosen, cancelled, err := pickFolderViaOS(title)
+	errMsg := ""
+	if err != nil {
+		errMsg = err.Error()
+	}
+	_ = post("/api/agent/pick-folder", map[string]any{
+		"reqId":     req.ReqID,
+		"path":      chosen,
+		"cancelled": cancelled,
+		"error":     errMsg,
+	}, nil)
+}
+
 func run(c Cmd) {
+	if c.Kind == "pick" {
+		handlePickFolder(c.Snapshot)
+		return
+	}
+
+	if c.Kind == "restart" {
+		_ = post("/api/agent/report", map[string]any{
+			"kind":     "restart",
+			"ok":       true,
+			"snapshot": "",
+			"ms":       0,
+			"detail":   "Agent service restarting",
+		}, nil)
+		self, _ := os.Executable()
+		restartAgent(self)
+		return
+	}
+
 	start := time.Now()
 	snap, files, bad, notes, ok := c.Snapshot, 0, 0, []string{}, false
 	if snap == "" {
@@ -176,39 +300,69 @@ func run(c Cmd) {
 	switch c.Kind {
 	case "backup":
 		snap = fmt.Sprintf("vk-%d", time.Now().Unix())
-		h, err := hashes(cfg.Folder)
-		if cfg.Folder == "" || err != nil || len(h) == 0 || len(repos()) == 0 {
-			notes = append(notes, fmt.Sprint("check the folder and backup destinations ", err))
+		if cfg.Folder == "" {
+			notes = append(notes, "No protected folder configured")
+			break
+		}
+		cleanFolder := filepath.Clean(cfg.Folder)
+		h, err := hashes(cleanFolder)
+		if err != nil {
+			notes = append(notes, "Cannot read protected folder: "+err.Error())
+			break
+		}
+		if len(h) == 0 {
+			notes = append(notes, "Protected folder is empty (add at least one file to back up)")
+			break
+		}
+		if len(repos()) == 0 {
+			notes = append(notes, "No local or cloud backup destination configured")
 			break
 		}
 		files, ok = len(h), true
 		mf := filepath.Join(dir(), "manifest.json")
-		b, _ := json.Marshal(Manifest{cfg.Folder, h})
+		b, _ := json.Marshal(Manifest{cleanFolder, h})
 		if err := os.WriteFile(mf, b, 0o600); err != nil {
 			ok, notes = false, append(notes, err.Error())
 			break
 		}
 		for _, r := range repos() {
 			if restic(r, "cat", "config") != nil {
-				restic(r, "init")
+				if err := restic(r, "init"); err != nil {
+					ok, notes = false, append(notes, label(r)+" init failed: "+err.Error())
+					continue
+				}
 			}
-			if err := restic(r, "backup", "--tag", snap, cfg.Folder, mf); err != nil {
+			if err := restic(r, "backup", "--tag", snap, cleanFolder, mf); err != nil {
 				ok, notes = false, append(notes, label(r)+" failed: "+err.Error())
 			} else {
-				notes = append(notes, label(r)+" copy saved")
+				notes = append(notes, fmt.Sprintf("%s copy saved (%d files)", label(r), files))
 			}
 		}
 		if ok {
 			cfg.Last = snap
+			cfg.LastBackupAt = time.Now().Unix()
 			save()
 		}
 	case "verify", "restore":
-		ok = len(repos()) > 0 && snap != ""
+		if len(repos()) == 0 {
+			notes = append(notes, "No backup repository configured")
+			break
+		}
+		if snap == "" {
+			notes = append(notes, "No completed backup snapshot available yet")
+			break
+		}
+		ok = true
+		restored := false
 		for _, r := range repos() {
-			tmp, _ := os.MkdirTemp(dir(), "tmp-")
-			defer os.RemoveAll(tmp)
+			tmp, err := os.MkdirTemp(dir(), "tmp-")
+			if err != nil {
+				ok, notes = false, append(notes, err.Error())
+				continue
+			}
 			src, m, err := pull(r, snap, tmp)
 			if err != nil {
+				os.RemoveAll(tmp)
 				notes = append(notes, label(r)+" failed: "+err.Error())
 				if c.Kind == "verify" {
 					ok = false
@@ -218,31 +372,40 @@ func run(c Cmd) {
 			files = len(m.Files)
 			if c.Kind == "verify" {
 				n := compare(src, m)
+				os.RemoveAll(tmp)
 				if err := restic(r, "check", "--read-data-subset=5%"); err != nil {
-					ok, notes = false, append(notes, label(r)+" storage check failed")
+					ok, notes = false, append(notes, label(r)+" storage check failed: "+err.Error())
 				}
 				bad += n
-				notes = append(notes, fmt.Sprintf("%s: %d of %d match", label(r), files-n, files))
+				notes = append(notes, fmt.Sprintf("%s: %d of %d match SHA-256", label(r), files-n, files))
 				continue
 			}
-			dst := m.Folder
+			dst := strings.TrimRight(m.Folder, "\\/")
 			if _, err := os.Stat(dst); err == nil {
 				dst += "_Restored_" + time.Now().Format("150405")
 			}
 			if err := copyTree(src, dst); err != nil {
+				os.RemoveAll(tmp)
 				ok, notes = false, append(notes, err.Error())
 			} else {
+				os.RemoveAll(tmp)
+				restored = true
 				bad = compare(dst, m)
 				notes = append(notes, fmt.Sprintf("restored from %s to %s: %d of %d verified", label(r), dst, files-bad, files))
 			}
 			break
 		}
-		if files == 0 || bad > 0 {
+		if files == 0 || bad > 0 || (c.Kind == "restore" && !restored) {
 			ok = false
 		}
 	}
-	err := post("/api/agent/report", map[string]any{"kind": c.Kind, "ok": ok, "snapshot": snap,
-		"ms": time.Since(start).Milliseconds(), "detail": strings.Join(notes, "; ")}, nil)
+	err := post("/api/agent/report", map[string]any{
+		"kind":     c.Kind,
+		"ok":       ok,
+		"snapshot": snap,
+		"ms":       time.Since(start).Milliseconds(),
+		"detail":   strings.Join(notes, "; "),
+	}, nil)
 	if err != nil {
 		fmt.Println("report failed:", err)
 	}
@@ -254,15 +417,19 @@ func serve() {
 		fmt.Println("not enrolled")
 		os.Exit(1)
 	}
-	last := time.Now()
+	if cfg.IntervalHours == 0 && cfg.LastBackupAt == 0 {
+		cfg.IntervalHours = 24
+	}
 	var checked time.Time
-	for ; ; time.Sleep(5 * time.Second) {
+	for ; ; time.Sleep(2 * time.Second) {
 		if time.Since(checked) > time.Hour {
 			checked = time.Now()
 			update()
 		}
 		var r struct {
-			Folder, Local string
+			Folder        string
+			Local         string
+			IntervalHours *int
 			Cmd           *Cmd
 		}
 		if err := post("/api/agent/ping", map[string]any{}, &r); err != nil {
@@ -270,15 +437,19 @@ func serve() {
 			continue
 		}
 		cfg.Folder, cfg.Local = r.Folder, r.Local
+		if r.IntervalHours != nil {
+			cfg.IntervalHours = *r.IntervalHours
+		}
 		save()
-		if r.Cmd == nil && cfg.Folder != "" && time.Since(last) > 24*time.Hour {
-			r.Cmd = &Cmd{Kind: "backup"}
+
+		if r.Cmd == nil && cfg.Folder != "" && cfg.IntervalHours > 0 {
+			due := cfg.LastBackupAt == 0 || time.Since(time.Unix(cfg.LastBackupAt, 0)) >= time.Duration(cfg.IntervalHours)*time.Hour
+			if due {
+				r.Cmd = &Cmd{Kind: "backup"}
+			}
 		}
 		if r.Cmd == nil {
 			continue
-		}
-		if r.Cmd.Kind == "backup" {
-			last = time.Now()
 		}
 		done := make(chan bool)
 		go func(c Cmd) { run(c); done <- true }(*r.Cmd)
@@ -286,7 +457,7 @@ func serve() {
 			select {
 			case <-done:
 				busy = false
-			case <-time.After(10 * time.Second):
+			case <-time.After(8 * time.Second):
 				post("/api/agent/ping", map[string]any{"busy": true}, nil)
 			}
 		}
@@ -300,21 +471,30 @@ func enroll(url, code string) error {
 	cfg.URL = url
 	host, _ := os.Hostname()
 	var r struct {
-		Token, Cloud, AwsID, AwsKey, Last string
-		Recover                           bool
+		Token, Cloud, AwsID, AwsKey, AwsRegion, Last string
+		Recover                                      bool
 	}
-	if err := post("/api/agent/enroll", map[string]string{"code": code, "hostname": host, "os": runtime.GOOS}, &r); err != nil {
+	if err := post("/api/agent/enroll", map[string]string{"code": code, "hostname": host, "os": runtime.GOOS, "arch": runtime.GOARCH}, &r); err != nil {
 		return err
 	}
 	k := make([]byte, 24)
 	if _, err := rand.Read(k); err != nil {
 		return err
 	}
-	cfg.Token, cfg.Cloud, cfg.AwsID, cfg.AwsKey, cfg.Key = r.Token, r.Cloud, r.AwsID, r.AwsKey, hex.EncodeToString(k)
+	region := strings.TrimSpace(r.AwsRegion)
+	if region == "" {
+		region = extractB2Region(r.Cloud)
+	}
+	cfg.Token, cfg.Cloud, cfg.AwsID, cfg.AwsKey, cfg.AwsRegion, cfg.Key = r.Token, r.Cloud, r.AwsID, r.AwsKey, region, hex.EncodeToString(k)
 	cfg.Last = r.Last
+	cfg.IntervalHours = 24
 	if r.Recover {
 		fmt.Print("Type the old computer's recovery key: ")
-		fmt.Scanln(&cfg.Key)
+		line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+		cfg.Key = strings.TrimSpace(line)
+		if cfg.Key == "" {
+			return errors.New("recovery key cannot be empty")
+		}
 	}
 	return save()
 }
@@ -331,7 +511,14 @@ func install() error {
 	var t struct{ URL, Code string }
 	i := bytes.LastIndex(b, []byte("VKCFG::"))
 	if i < 0 || json.Unmarshal(b[i+7:], &t) != nil {
-		return errors.New("download the installer from your dashboard")
+		if _, statErr := os.Stat(filepath.Join(dir(), "config.json")); statErr == nil {
+			if err := startBackground(self); err != nil {
+				return err
+			}
+			fmt.Println("VaultKeep background service started.")
+			return nil
+		}
+		return errors.New("download the installer from your VaultKeep dashboard")
 	}
 	app := filepath.Join(os.Getenv("ProgramFiles"), "VaultKeep")
 	exe := filepath.Join(app, "vaultkeep.exe")
@@ -341,13 +528,21 @@ func install() error {
 	if err := os.WriteFile(exe, b[:i], 0o755); err != nil {
 		return err
 	}
-	res, err := http.Get(t.URL + "/bin/restic-windows-amd64.exe")
+
+	resticName := "restic-" + runtime.GOOS + "-" + runtime.GOARCH + ".exe"
+	res, err := http.Get(t.URL + "/bin/" + resticName)
+	if (err != nil || res.StatusCode != 200) && runtime.GOARCH != "amd64" {
+		if res != nil {
+			res.Body.Close()
+		}
+		res, err = http.Get(t.URL + "/bin/restic-windows-amd64.exe")
+	}
 	if err != nil {
 		return err
 	}
 	defer res.Body.Close()
 	if res.StatusCode != 200 {
-		return errors.New("restic.exe is missing from the server's dist folder")
+		return errors.New("could not download the backup engine from the server")
 	}
 	f, err := os.Create(filepath.Join(app, "restic.exe"))
 	if err != nil {
@@ -361,46 +556,80 @@ func install() error {
 	if err := os.MkdirAll(dir(), 0o700); err != nil {
 		return err
 	}
-	if err := exec.Command("icacls", dir(), "/inheritance:r", "/grant", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F").Run(); err != nil {
+	icacls := exec.Command("icacls", dir(), "/inheritance:r", "/grant", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F")
+	hideWindow(icacls)
+	if err := icacls.Run(); err != nil {
 		return err
 	}
 	if err := enroll(t.URL, t.Code); err != nil {
 		return err
 	}
-	exec.Command("powershell", "-NoProfile", "-Command", `$d='`+app+`';$p=[Environment]::GetEnvironmentVariable('Path','Machine');if($p -notlike "*$d*"){[Environment]::SetEnvironmentVariable('Path',"$p;$d",'Machine')}`).Run()
-	if err := exec.Command("schtasks", "/Create", "/F", "/TN", "VaultKeep", "/SC", "ONSTART", "/RU", "SYSTEM", "/TR", `"`+exe+`" run`).Run(); err != nil {
+	pathCmd := exec.Command("powershell", "-NoProfile", "-Command", `$d='`+app+`';$p=[Environment]::GetEnvironmentVariable('Path','Machine');if($p -notlike "*$d*"){[Environment]::SetEnvironmentVariable('Path',"$p;$d",'Machine')}`)
+	hideWindow(pathCmd)
+	_ = pathCmd.Run()
+
+	taskCmd := exec.Command("schtasks", "/Create", "/F", "/TN", "VaultKeep", "/SC", "ONSTART", "/RU", "SYSTEM", "/TR", `"`+exe+`" run`)
+	hideWindow(taskCmd)
+	if err := taskCmd.Run(); err != nil {
 		return err
 	}
+	registerInteractivePicker(exe)
 	if cfg.Last == "" {
-		out, _ := exec.Command("powershell", "-NoProfile", "-STA", "-Command", "Add-Type -AssemblyName System.Windows.Forms;$d=New-Object System.Windows.Forms.FolderBrowserDialog;$d.Description='Choose the folder VaultKeep should protect';if($d.ShowDialog() -eq 'OK'){[Console]::OutputEncoding=[Text.Encoding]::UTF8;$d.SelectedPath}").Output()
-		post("/api/agent/ping", map[string]any{"busy": true, "folder": strings.TrimSpace(string(out))}, nil)
+		if chosen, cancelled, pickErr := showNativeFolderDialog("Choose the folder VaultKeep should protect"); pickErr == nil && !cancelled && chosen != "" {
+			_ = post("/api/agent/ping", map[string]any{"busy": true, "folder": chosen}, nil)
+		}
 	}
 	key := filepath.Join(os.Getenv("PUBLIC"), "Desktop", "VaultKeep-Recovery-Key.txt")
 	if err := os.WriteFile(key, []byte("Print this, store it safely, then delete this file.\nRecovery key: "+cfg.Key+"\n"), 0o600); err != nil {
 		return err
 	}
-	return exec.Command("schtasks", "/Run", "/TN", "VaultKeep").Run()
+	return startBackground(exe)
 }
 
 func main() {
 	switch {
 	case len(os.Args) == 2 && os.Args[1] == "run":
 		serve()
+	case len(os.Args) == 2 && os.Args[1] == "pick":
+		if err := runInteractivePickerAndSave(); err != nil {
+			fmt.Println("Could not open folder picker:", err)
+			os.Exit(1)
+		}
+	case len(os.Args) == 2 && os.Args[1] == "start":
+		self, _ := os.Executable()
+		if err := startBackground(self); err != nil {
+			fmt.Println("Could not start VaultKeep service:", err)
+			os.Exit(1)
+		}
+		fmt.Println("VaultKeep background service started.")
+	case len(os.Args) == 2 && os.Args[1] == "status":
+		b, err := os.ReadFile(filepath.Join(dir(), "config.json"))
+		if err != nil || json.Unmarshal(b, &cfg) != nil {
+			fmt.Println("Not enrolled on this computer.")
+			os.Exit(1)
+		}
+		fmt.Printf("Enrolled | Server: %s | Folder: %s | Interval: %dh\n", cfg.URL, cfg.Folder, cfg.IntervalHours)
 	case len(os.Args) == 4 && os.Args[1] == "enroll":
 		if err := enroll(os.Args[2], os.Args[3]); err != nil {
 			fmt.Println(err)
 			os.Exit(1)
 		}
-		fmt.Println("Enrolled. Now run: vaultkeep run")
+		self, _ := os.Executable()
+		if startBackground(self) != nil {
+			fmt.Println("Enrolled. Start the background service with: vaultkeep start")
+		} else {
+			fmt.Println("Enrolled and running in the background.")
+		}
 	case runtime.GOOS == "windows":
 		if err := install(); err != nil {
 			fmt.Println("Install failed:", err)
+			time.Sleep(10 * time.Second)
 		} else {
-			fmt.Println("Done. Check your VaultKeep dashboard.")
+			fmt.Println("Done. VaultKeep is running in the background. Check your dashboard.")
+			time.Sleep(3 * time.Second)
 		}
-		time.Sleep(15 * time.Second)
 	default:
-		fmt.Println("usage: vaultkeep enroll <server-url> <code> | run")
+		fmt.Println("usage: vaultkeep enroll <server-url> <code> | start | status | run")
 	}
 }
 
@@ -445,8 +674,5 @@ func update() {
 		os.Rename(self+".old", self)
 		return
 	}
-	if runtime.GOOS == "windows" {
-		exec.Command(self, "run").Start()
-	}
-	os.Exit(0)
+	restartAgent(self)
 }

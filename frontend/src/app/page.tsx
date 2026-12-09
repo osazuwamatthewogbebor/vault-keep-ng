@@ -1,311 +1,483 @@
 import Link from "next/link";
-import { ShieldCheck, Lock, HardDrive, RefreshCw, Check, ChevronRight } from "lucide-react";
+import {
+  ShieldCheck,
+  Lock,
+  HardDrive,
+  RefreshCw,
+  Check,
+  ChevronRight,
+  Terminal,
+  Cloud,
+  KeyRound,
+  Activity,
+  FileCheck2,
+  ArrowUpRight,
+} from "lucide-react";
 import Navbar, { BrandMark } from "@/components/Navbar";
+
+const pillars = [
+  {
+    icon: HardDrive,
+    title: "Automated Endpoint Agent",
+    desc: "Lightweight Go binary for Windows, macOS, and Linux. Polls outbound over HTTPS on configurable schedules without opening inbound firewall ports.",
+    tag: "Cross-platform",
+  },
+  {
+    icon: KeyRound,
+    title: "Client-Side AES-256 Encryption",
+    desc: "Generates a 24-byte random recovery key locally via crypto/rand. Plaintext files and encryption keys stay on your endpoint.",
+    tag: "Client-side keys",
+  },
+  {
+    icon: FileCheck2,
+    title: "SHA-256 Restore Verification",
+    desc: "Records a SHA-256 manifest on every backup and re-hashes restored files during verification and recovery runs to detect corruption.",
+    tag: "Hash checked",
+  },
+  {
+    icon: Cloud,
+    title: "Backblaze B2 S3 Replication",
+    desc: "Ships deduplicated encrypted Restic packs to per-device repositories on Backblaze B2 over S3-compatible HTTPS.",
+    tag: "Offsite storage",
+  },
+  {
+    icon: RefreshCw,
+    title: "Local + Cloud Dual Copies",
+    desc: "Write snapshots to both a local drive and Backblaze B2, and pick your protected folder and backup interval straight from the dashboard.",
+    tag: "Dual destination",
+  },
+  {
+    icon: Activity,
+    title: "Live Fleet Console",
+    desc: "Monitor endpoint heartbeats, browse folders remotely, trigger backup, verify, restore, or restart runs, and inspect NDPA 2023 audit logs.",
+    tag: "Real-time console",
+  },
+];
+
+const workflowSteps = [
+  {
+    step: "01",
+    title: "Compute SHA-256 Manifest",
+    desc: "Before data is uploaded, the agent walks your selected folder and records each file's SHA-256 digest into manifest.json.",
+  },
+  {
+    step: "02",
+    title: "Encrypt Locally with AES-256",
+    desc: "Restic chunks, deduplicates, and encrypts files plus the manifest using your local recovery key (AES-256-CTR + Poly1305-AES).",
+  },
+  {
+    step: "03",
+    title: "Replicate to Local Drive & Backblaze B2",
+    desc: "Encrypted blobs are pushed to your configured local drive (optional) and your Backblaze B2 S3 bucket namespace.",
+  },
+  {
+    step: "04",
+    title: "Verify & Restore Hash-for-Hash",
+    desc: "On-demand Verify and Restore runs pull the snapshot, run restic check (--read-data-subset=5%), and compare every file's SHA-256 digest against manifest.json.",
+  },
+];
 
 export default function HomePage() {
   return (
-    <div className="min-h-screen bg-white text-vk-ink">
+    <div className="min-h-screen bg-sb-bg text-sb-fg">
       <Navbar />
 
-      <main className="mx-auto max-w-6xl space-y-16 px-4 pb-16 sm:px-6">
-        <section className="relative -mx-4 overflow-hidden border-y border-emerald-200 bg-[#eaf7f0] px-4 py-14 text-vk-ink sm:-mx-6 sm:px-6 sm:py-16">
-          <div className="mx-auto grid max-w-6xl items-center gap-12 lg:grid-cols-12">
-            <div className="lg:col-span-7">
-              <span className="vk-pill-badge border border-emerald-800/20 bg-white text-vk-teal">
-                VERIFIED ENDPOINT BACKUPS
-              </span>
-              <h1 className="mt-6 text-5xl font-semibold leading-tight sm:text-6xl">
-                VaultKeep NG
+      <main>
+        {/* 1. Hero Section: Supabase Light Grid + Soft Emerald Wash */}
+        <section className="relative overflow-hidden border-b border-sb-border bg-sb-bg">
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 sb-grid-bg [mask-image:radial-gradient(ellipse_at_center,black_45%,transparent_82%)]"
+          />
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute -top-24 left-1/2 h-[420px] w-[780px] -translate-x-1/2 rounded-full bg-[radial-gradient(ellipse_at_center,rgba(62,207,142,0.16),transparent_68%)] blur-2xl"
+          />
+
+          <div className="relative mx-auto max-w-6xl px-4 pb-20 pt-16 sm:px-6 sm:pb-24 sm:pt-24">
+            <div className="mx-auto max-w-3xl text-center">
+              <Link href="#workflow" className="sb-badge group border-sb-brandBorder bg-sb-brandSurface text-sb-brandText hover:border-sb-brand">
+                <span className="h-2 w-2 rounded-full bg-sb-brand" />
+                <span>Encrypted Backups &amp; Backblaze B2 Storage</span>
+                <ChevronRight className="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5" />
+              </Link>
+
+              <h1 className="mt-7 text-4xl font-semibold tracking-[-0.03em] text-sb-fg sm:text-6xl sm:leading-[1.08]">
+                Encrypted backups with
+                <span className="block text-sb-brandText">SHA-256 restore checks</span>
               </h1>
-              <p className="mt-4 max-w-xl text-sm leading-relaxed text-vk-ink">
-                Backups you can prove recover. Encrypted endpoint protection with automated
-                SHA-256 restore checks for teams that cannot afford data loss.
+
+              <p className="mx-auto mt-6 max-w-2xl text-base leading-relaxed text-sb-fgLight sm:text-lg">
+                VaultKeep NG encrypts endpoint folders locally with AES-256, replicates snapshots to
+                local drives and Backblaze B2 on your chosen schedule, and verifies restores against
+                recorded SHA-256 manifests.
               </p>
-              <div className="mt-8 flex flex-wrap gap-3">
-                <Link href="/login?mode=signup" className="vk-btn-lime">
-                  Create workspace <ChevronRight className="h-4 w-4" />
+
+              <div className="mt-9 flex flex-wrap items-center justify-center gap-3">
+                <Link href="/login?mode=signup" className="sb-btn-primary px-5 py-2.5">
+                  Start protecting <ChevronRight className="h-4 w-4" />
                 </Link>
-                <Link href="/login" className="vk-btn-outline">
+                <Link href="/login" className="sb-btn-secondary px-5 py-2.5">
                   Open console
                 </Link>
               </div>
-              <div className="mt-10 flex flex-wrap gap-x-8 gap-y-3 border-t border-vk-border pt-5 text-sm font-medium text-vk-ink">
-                <span className="inline-flex items-center gap-2"><Lock className="h-4 w-4 text-vk-teal" /> Keys stay on your machines</span>
-                <span className="inline-flex items-center gap-2"><ShieldCheck className="h-4 w-4 text-vk-teal" /> Restores hash-verified</span>
-              </div>
             </div>
 
-            <div className="vk-gloss-surface p-5 sm:p-6 lg:col-span-5" aria-label="VaultKeep verification status preview">
-              <div className="flex items-center justify-between border-b border-vk-border pb-4">
-                <span className="text-sm font-semibold text-vk-ink">Recovery health</span>
-                <span className="inline-flex items-center gap-2 text-xs font-semibold text-vk-teal">
-                  <span className="h-2 w-2 rounded-full bg-[#3ecf8e]" /> All systems ready
+            {/* Supabase-style Split Preview Window */}
+            <div
+              className="sb-card-elevated mx-auto mt-14 max-w-5xl overflow-hidden"
+              aria-label="VaultKeep verification workflow preview"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-sb-border bg-sb-bgAlt px-4 py-3">
+                <div className="flex items-center gap-2">
+                  <span className="h-2.5 w-2.5 rounded-full bg-sb-borderStrong" />
+                  <span className="h-2.5 w-2.5 rounded-full bg-sb-borderStrong" />
+                  <span className="h-2.5 w-2.5 rounded-full bg-sb-borderStrong" />
+                  <span className="ml-2 inline-flex items-center gap-1.5 font-mono text-xs text-sb-fgLight">
+                    <Terminal className="h-3.5 w-3.5 text-sb-brandText" />
+                    vaultkeep-agent: verify --snapshot vk-1765238400
+                  </span>
+                </div>
+                <span className="inline-flex items-center gap-1.5 rounded-pill border border-sb-brandBorder bg-sb-brandSurface px-2.5 py-0.5 font-mono text-xs font-semibold text-sb-brandText">
+                  <span className="h-1.5 w-1.5 rounded-full bg-sb-brand" />
+                  SHA-256 VERIFIED
                 </span>
               </div>
-              <div className="py-7">
-                <div className="flex items-end justify-between gap-4">
-                  <div>
-                    <div className="text-sm font-medium text-vk-muted">Verified snapshots</div>
-                    <div className="mt-2 text-5xl font-semibold text-vk-ink">100%</div>
+
+              <div className="grid lg:grid-cols-12">
+                <div className="border-b border-sb-border bg-[#171717] p-5 font-mono text-xs leading-6 text-[#d4d4d4] sm:p-6 lg:col-span-7 lg:border-b-0 lg:border-r">
+                  <div className="text-[#898989]">$ restic -r s3:https://s3.us-west-004.backblazeb2.com/vaultkeep/8f2a...</div>
+                  <div className="mt-2">
+                    <span className="text-[#3ecf8e]">→</span> Restoring encrypted snapshot{" "}
+                    <span className="text-white">vk-1765238400</span> into temp sandbox
                   </div>
-                  <ShieldCheck className="mb-1 h-10 w-10 text-[#68e0a7]" />
+                  <div>
+                    <span className="text-[#3ecf8e]">→</span> Decrypting with local key{" "}
+                    <span className="text-[#a1a1aa]">[AES-256-CTR + Poly1305]</span>
+                  </div>
+                  <div>
+                    <span className="text-[#3ecf8e]">→</span> Running{" "}
+                    <span className="text-white">restic check --read-data-subset=5%</span>
+                  </div>
+                  <div>
+                    <span className="text-[#3ecf8e]">→</span> Comparing{" "}
+                    <span className="text-white">manifest.json</span> SHA-256 digests
+                  </div>
+                  <div className="mt-3 rounded-md border border-[#3ecf8e]/35 bg-[#0b291d] px-3 py-2 text-[#3ecf8e]">
+                    ✓ Sample output: cloud: 1,482 of 1,482 match SHA-256
+                  </div>
                 </div>
-                <div className="mt-6 h-2 overflow-hidden rounded-full bg-vk-sage">
-                  <div className="h-full w-full rounded-full bg-[#3ecf8e]" />
-                </div>
-              </div>
-              <div className="grid grid-cols-2 border-t border-vk-border pt-4 text-sm">
-                <div className="border-r border-vk-border pr-4">
-                  <div className="text-vk-muted">Copies monitored</div>
-                  <div className="mt-1 font-semibold text-vk-ink">Local + cloud</div>
-                </div>
-                <div className="pl-4">
-                  <div className="text-vk-muted">Last integrity check</div>
-                  <div className="mt-1 font-semibold text-vk-ink">Passed</div>
+
+                <div className="flex flex-col justify-between bg-sb-surface100 p-5 sm:p-6 lg:col-span-5">
+                  <div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-semibold uppercase tracking-wider text-sb-fgMuted">
+                        Verification Check
+                      </span>
+                      <ShieldCheck className="h-5 w-5 text-sb-brandText" />
+                    </div>
+                    <div className="mt-3 flex items-baseline gap-2.5">
+                      <span className="text-3xl font-semibold tracking-tight text-sb-fg">SHA-256</span>
+                      <span className="text-xs font-semibold text-sb-brandText">Per-file manifest</span>
+                    </div>
+                    <p className="mt-3 text-sm text-sb-fgLight">
+                      Every backup hashes all files before encryption and re-checks them on test
+                      restores.
+                    </p>
+                  </div>
+
+                  <dl className="mt-6 grid grid-cols-2 gap-4 border-t border-sb-border pt-5 text-xs">
+                    <div>
+                      <dt className="text-sb-fgMuted">Copy A (Optional)</dt>
+                      <dd className="mt-1 font-mono font-medium text-sb-fg">Local Drive</dd>
+                    </div>
+                    <div>
+                      <dt className="text-sb-fgMuted">Copy B (Cloud)</dt>
+                      <dd className="mt-1 font-mono font-medium text-sb-fg">Backblaze B2 S3</dd>
+                    </div>
+                    <div>
+                      <dt className="text-sb-fgMuted">Key Custody</dt>
+                      <dd className="mt-1 font-medium text-sb-fg">Endpoint only</dd>
+                    </div>
+                    <div>
+                      <dt className="text-sb-fgMuted">Audit Trail</dt>
+                      <dd className="mt-1 font-medium text-sb-fg">Metadata logged</dd>
+                    </div>
+                  </dl>
                 </div>
               </div>
             </div>
           </div>
         </section>
 
-        {/* 2. Three Key Metrics Strip */}
-        <section className="grid gap-8 py-2 text-center sm:grid-cols-3">
-          <div>
-            <div className="text-4xl font-bold tracking-tight text-vk-ink">100%</div>
-            <div className="mt-1 text-xs text-vk-muted">SHA-256 restore verified</div>
-          </div>
-          <div>
-            <div className="text-4xl font-bold tracking-tight text-vk-ink">3-2-1</div>
-            <div className="mt-1 text-xs text-vk-muted">Local &amp; offsite encrypted copies</div>
-          </div>
-          <div>
-            <div className="text-4xl font-bold tracking-tight text-vk-ink">&lt; 8 hrs</div>
-            <div className="mt-1 text-xs text-vk-muted">Target recovery time (RTO)</div>
+        {/* 2. Capabilities Strip (matches actual codebase features) */}
+        <section className="border-b border-sb-border bg-sb-bgAlt">
+          <div className="mx-auto grid max-w-6xl divide-y divide-sb-border sm:grid-cols-2 sm:divide-x sm:divide-y-0 lg:grid-cols-4">
+            <div className="px-6 py-8">
+              <div className="text-3xl font-semibold tracking-tight text-sb-fg">SHA-256</div>
+              <div className="mt-1.5 text-sm text-sb-fgLight">File-level manifest checks on restore</div>
+            </div>
+            <div className="px-6 py-8">
+              <div className="text-3xl font-semibold tracking-tight text-sb-fg">AES-256</div>
+              <div className="mt-1.5 text-sm text-sb-fgLight">Client-side encryption via Restic</div>
+            </div>
+            <div className="px-6 py-8">
+              <div className="text-3xl font-semibold tracking-tight text-sb-fg">Local + B2</div>
+              <div className="mt-1.5 text-sm text-sb-fgLight">Optional local drive + Backblaze B2</div>
+            </div>
+            <div className="px-6 py-8">
+              <div className="text-3xl font-semibold tracking-tight text-sb-fg">Flexible</div>
+              <div className="mt-1.5 text-sm text-sb-fgLight">Hourly, daily, weekly, or manual schedules</div>
+            </div>
           </div>
         </section>
 
-        {/* 3. Warm Stone Section: 3 Cards (White / Deep Teal / Soft Sage) */}
-        <section id="features" className="rounded-hero bg-vk-stone px-6 py-14 sm:px-12">
-          <div className="mx-auto max-w-xl text-center">
-            <span className="vk-pill-badge border border-vk-border bg-white text-vk-muted">
-              PLATFORM
+        {/* 3. Core Platform Pillars Bento Grid */}
+        <section id="features" className="mx-auto max-w-6xl px-4 py-20 sm:px-6 sm:py-24">
+          <div className="max-w-2xl">
+            <span className="font-mono text-xs font-semibold uppercase tracking-wider text-sb-brandText">
+              Platform Architecture
             </span>
-            <h2 className="mt-3 text-3xl font-bold tracking-tight text-vk-ink">
-              Built for zero-trust recovery
+            <h2 className="mt-3 text-3xl font-semibold tracking-[-0.025em] text-sb-fg sm:text-4xl">
+              Practical endpoint backup and recovery tools
             </h2>
-            <p className="mt-2 text-sm text-vk-muted">
-              Simple deployment for non-technical teams. Full cryptographic proof underneath.
+            <p className="mt-4 text-base leading-relaxed text-sb-fgLight">
+              Built for teams that want straightforward enrollment, remote folder selection, and
+              verifiable restores without complex server setup.
             </p>
           </div>
 
-          <div className="mt-10 grid gap-5 md:grid-cols-3">
-            {/* Card 1: White */}
-            <div className="flex flex-col justify-between rounded-card bg-white p-7">
-              <div>
-                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-vk-lime/30 text-vk-teal">
-                  <HardDrive className="h-5 w-5" />
+          <div className="mt-12 grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+            {pillars.map((item) => {
+              const Icon = item.icon;
+              return (
+                <div key={item.title} className="sb-card-interactive flex flex-col justify-between p-6">
+                  <div>
+                    <div className="flex items-center justify-between">
+                      <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-sb-brandBorder bg-sb-brandSurface text-sb-brandText">
+                        <Icon className="h-5 w-5" />
+                      </div>
+                      <span className="font-mono text-xs font-medium text-sb-fgMuted">{item.tag}</span>
+                    </div>
+                    <h3 className="mt-5 text-lg font-semibold tracking-tight text-sb-fg">
+                      {item.title}
+                    </h3>
+                    <p className="mt-2 text-sm leading-relaxed text-sb-fgLight">{item.desc}</p>
+                  </div>
                 </div>
-                <h3 className="mt-5 text-lg font-bold text-vk-ink">Automated Backups</h3>
-                <p className="mt-2 text-sm leading-relaxed text-vk-muted">
-                  One-click agent encrypts files locally and pushes to USB and cloud storage.
-                </p>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* 4. Cryptographic Verification & Storage Workflow */}
+        <section id="workflow" className="border-y border-sb-border bg-sb-bgAlt">
+          <div className="mx-auto grid max-w-6xl items-center gap-12 px-4 py-20 sm:px-6 sm:py-24 lg:grid-cols-12">
+            <div className="lg:col-span-6">
+              <span className="font-mono text-xs font-semibold uppercase tracking-wider text-sb-brandText">
+                Verification Pipeline
+              </span>
+              <h2 className="mt-3 text-3xl font-semibold tracking-[-0.025em] text-sb-fg sm:text-4xl">
+                Files are hashed before encryption and re-checked on restore
+              </h2>
+              <p className="mt-4 text-base leading-relaxed text-sb-fgLight">
+                Instead of assuming backups are intact, VaultKeep lets you run SHA-256 verification
+                checks against your stored snapshots at any time.
+              </p>
+
+              <div className="mt-8 space-y-5">
+                {workflowSteps.map((s) => (
+                  <div key={s.step} className="flex gap-4">
+                    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-sb-brandBorder bg-sb-brandSurface font-mono text-xs font-semibold text-sb-brandText">
+                      {s.step}
+                    </span>
+                    <div>
+                      <h3 className="text-sm font-semibold text-sb-fg">{s.title}</h3>
+                      <p className="mt-1 text-sm leading-relaxed text-sb-fgLight">{s.desc}</p>
+                    </div>
+                  </div>
+                ))}
               </div>
-              <Link
-                href="/login?mode=signup"
-                className="mt-6 inline-block text-xs font-semibold text-vk-ink underline underline-offset-4"
-              >
-                Protect a device
-              </Link>
             </div>
 
-            {/* Card 2: Integrity verification */}
-            <div className="vk-panel flex flex-col justify-between bg-white p-7 text-vk-ink">
-              <div>
-                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-vk-sage text-vk-teal">
-                  <ShieldCheck className="h-5 w-5" />
+            <div className="lg:col-span-6">
+              <div className="sb-card-elevated overflow-hidden">
+                <div className="flex items-center justify-between border-b border-sb-border bg-sb-bgAlt px-4 py-2.5">
+                  <span className="font-mono text-xs text-sb-fgLight">
+                    manifest.json &amp; Backblaze B2 Target
+                  </span>
+                  <span className="rounded-pill border border-sb-brandBorder bg-sb-brandSurface px-2 py-0.5 font-mono text-xs font-semibold text-sb-brandText">
+                    SHA-256
+                  </span>
                 </div>
-                <h3 className="mt-5 text-lg font-bold">SHA-256 Verification</h3>
-                <p className="mt-2 text-sm leading-relaxed text-vk-muted">
-                  Scheduled test restores re-hash files automatically to prove zero corruption.
-                </p>
+                <pre className="overflow-x-auto bg-[#171717] p-5 font-mono text-xs leading-6 text-[#e5e7eb]">
+{`{
+  "Folder": "C:\\\\ClinicRecords",
+  "Files": {
+    "patients/2026-ledger.xlsx": "e3b0c44298fc1c149afbf4c8996fb924...",
+    "payroll/nov-2026.pdf":      "8f434346648f6b96df89dda901c5176b...",
+    "invoices/q4-receipts.zip":  "2c26b46b68ffc68ff99b453c1d304134..."
+  }
+}`}
+                </pre>
               </div>
-              <Link
-                href="/dashboard"
-                className="mt-6 inline-block text-xs font-semibold text-vk-teal underline underline-offset-4"
-              >
-                View confidence score
-              </Link>
-            </div>
-
-            {/* Card 3: Soft Sage */}
-            <div className="flex flex-col justify-between rounded-card bg-vk-sage p-7 text-vk-ink">
-              <div>
-                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-vk-teal/10 text-vk-teal">
-                  <RefreshCw className="h-5 w-5" />
-                </div>
-                <h3 className="mt-5 text-lg font-bold">Instant Recovery</h3>
-                <p className="mt-2 text-sm leading-relaxed text-vk-ink/75">
-                  Restore clean snapshots after ransomware or migrate onto a replacement PC.
-                </p>
-              </div>
-              <Link
-                href="/login"
-                className="mt-6 inline-block text-xs font-semibold text-vk-ink underline underline-offset-4"
-              >
-                Launch recovery
-              </Link>
             </div>
           </div>
         </section>
 
-        {/* 4. Two-Column Security Split */}
-        <section id="security" className="grid items-center gap-10 px-2 md:grid-cols-2">
-          <div>
-            <span className="vk-pill-badge border border-vk-border bg-vk-stone text-vk-muted">
-              SECURITY
-            </span>
-            <h2 className="mt-3 text-3xl font-bold tracking-tight text-vk-ink">
-              Zero-knowledge encryption built in
+        {/* 5. Client-Side Encryption Design (honest security posture, no absolute guarantees) */}
+        <section id="security" className="mx-auto max-w-6xl px-4 py-20 sm:px-6 sm:py-24">
+          <div className="sb-card-elevated grid items-center gap-10 p-8 sm:p-12 lg:grid-cols-12">
+            <div className="lg:col-span-7">
+              <span className="sb-badge border-sb-brandBorder bg-sb-brandSurface text-sb-brandText">
+                <Lock className="h-3.5 w-3.5" />
+                Client-Side Key Custody
+              </span>
+              <h2 className="mt-4 text-3xl font-semibold tracking-[-0.025em] text-sb-fg sm:text-4xl">
+                Recovery keys stay on your machines
+              </h2>
+              <p className="mt-4 text-base leading-relaxed text-sb-fgLight">
+                Encryption keys are generated on your endpoint and never transmitted to VaultKeep
+                servers. Keep a printed or offline copy of your recovery key: no software system can
+                guarantee absolute security if an endpoint itself is compromised or a recovery key is
+                lost.
+              </p>
+              <div className="mt-7 flex flex-wrap gap-3">
+                <Link href="/login?mode=signup" className="sb-btn-primary px-5 py-2.5">
+                  Create workspace <ChevronRight className="h-4 w-4" />
+                </Link>
+                <Link href="/dashboard" className="sb-btn-secondary px-5 py-2.5">
+                  View dashboard
+                </Link>
+              </div>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2 lg:col-span-5">
+              {[
+                { label: "Key Custody", value: "Generated on endpoint" },
+                { label: "Network Model", value: "Outbound HTTPS polling" },
+                { label: "Enrollment Codes", value: "Single-use, 30m expiry" },
+                { label: "Audit Log", value: "NDPA 2023 metadata" },
+              ].map((stat) => (
+                <div key={stat.label} className="sb-card bg-sb-bgAlt p-4">
+                  <div className="text-xs text-sb-fgMuted">{stat.label}</div>
+                  <div className="mt-1.5 text-sm font-semibold text-sb-fg">{stat.value}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </section>
+
+        {/* 6. Pricing Tiers */}
+        <section id="plans" className="border-t border-sb-border bg-sb-bgAlt">
+          <div className="mx-auto max-w-6xl px-4 py-20 sm:px-6 sm:py-24">
+            <div className="mx-auto max-w-xl text-center">
+              <span className="font-mono text-xs font-semibold uppercase tracking-wider text-sb-brandText">
+                Deployment Options
+              </span>
+              <h2 className="mt-3 text-3xl font-semibold tracking-[-0.025em] text-sb-fg sm:text-4xl">
+                Choose how you run VaultKeep
+              </h2>
+              <p className="mt-3 text-base text-sb-fgLight">
+                Self-serve workspace deployment or managed onboarding for small teams.
+              </p>
+            </div>
+
+            <div className="mx-auto mt-12 grid max-w-4xl gap-6 md:grid-cols-2">
+              <div className="sb-card flex flex-col justify-between p-8">
+                <div>
+                  <div className="text-sm font-semibold text-sb-fg">Self-Serve Agent</div>
+                  <div className="mt-4 flex items-baseline gap-1.5">
+                    <span className="text-4xl font-semibold tracking-tight text-sb-fg">₦45,000</span>
+                    <span className="text-sm text-sb-fgMuted">/ month</span>
+                  </div>
+                  <p className="mt-1.5 text-sm text-sb-fgLight">Up to 3 workstations</p>
+
+                  <ul className="mt-7 space-y-3 border-t border-sb-border pt-6 text-sm text-sb-fgLight">
+                    <li className="flex items-center gap-2.5">
+                      <Check className="h-4 w-4 shrink-0 text-sb-brandText" /> Client-side AES-256 encryption
+                    </li>
+                    <li className="flex items-center gap-2.5">
+                      <Check className="h-4 w-4 shrink-0 text-sb-brandText" /> Configurable Backblaze B2 schedule
+                    </li>
+                    <li className="flex items-center gap-2.5">
+                      <Check className="h-4 w-4 shrink-0 text-sb-brandText" /> On-demand SHA-256 restore checks
+                    </li>
+                  </ul>
+                </div>
+
+                <Link href="/login?mode=signup" className="sb-btn-secondary mt-8 w-full py-2.5">
+                  Start pilot <ArrowUpRight className="h-4 w-4" />
+                </Link>
+              </div>
+
+              <div className="flex flex-col justify-between rounded-lg border border-sb-brand bg-sb-surface100 p-8 shadow-sb-glow">
+                <div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-sm font-semibold text-sb-fg">Managed SME Vault</span>
+                    <span className="rounded-pill border border-sb-brandBorder bg-sb-brandSurface px-2.5 py-0.5 text-xs font-semibold text-sb-brandText">
+                      Recommended
+                    </span>
+                  </div>
+                  <div className="mt-4 flex items-baseline gap-1.5">
+                    <span className="text-4xl font-semibold tracking-tight text-sb-fg">₦150,000</span>
+                    <span className="text-sm text-sb-fgMuted">/ month</span>
+                  </div>
+                  <p className="mt-1.5 text-sm text-sb-fgLight">5 endpoints + 1 local server</p>
+
+                  <ul className="mt-7 space-y-3 border-t border-sb-border pt-6 text-sm text-sb-fgLight">
+                    <li className="flex items-center gap-2.5">
+                      <Check className="h-4 w-4 shrink-0 text-sb-brandText" /> Local drive + Backblaze B2 copies
+                    </li>
+                    <li className="flex items-center gap-2.5">
+                      <Check className="h-4 w-4 shrink-0 text-sb-brandText" /> Remote folder picker &amp; fleet controls
+                    </li>
+                    <li className="flex items-center gap-2.5">
+                      <Check className="h-4 w-4 shrink-0 text-sb-brandText" /> NDPA 2023 metadata audit trail
+                    </li>
+                  </ul>
+                </div>
+
+                <Link href="/login?mode=signup" className="sb-btn-primary mt-8 w-full py-2.5">
+                  Onboard business <ChevronRight className="h-4 w-4" />
+                </Link>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* 7. Bottom Final CTA */}
+        <section className="border-t border-sb-border bg-sb-bg">
+          <div className="mx-auto max-w-4xl px-4 py-20 text-center sm:px-6">
+            <h2 className="text-3xl font-semibold tracking-[-0.025em] text-sb-fg sm:text-4xl">
+              Set up your endpoint backup workspace
             </h2>
-            <p className="mt-3 max-w-md text-sm leading-relaxed text-vk-muted">
-              Keys stay on your machine. Outbound-only connections mean zero open ports, and
-              NDPA 2023 compliance is logged from day one.
+            <p className="mx-auto mt-3 max-w-lg text-base text-sb-fgLight">
+              Enroll your computer, choose your protected folder and backup schedule, and test your
+              Backblaze B2 connection directly from the dashboard.
             </p>
-            <div className="mt-6">
-              <Link href="/login?mode=signup" className="vk-btn-lime">
-                Start protecting
+            <div className="mt-8 flex flex-wrap justify-center gap-3">
+              <Link href="/login?mode=signup" className="sb-btn-primary px-5 py-2.5">
+                Start protecting <ChevronRight className="h-4 w-4" />
+              </Link>
+              <Link href="/login" className="sb-btn-secondary px-5 py-2.5">
+                Sign in to console
               </Link>
             </div>
-          </div>
-
-          <div className="flex items-center justify-center rounded-hero bg-vk-stone p-10">
-            <svg viewBox="0 0 280 200" className="w-64" fill="none">
-              <polygon points="140,70 230,115 140,160 50,115" fill="#0B4D54" />
-              <polygon points="50,115 140,160 140,174 50,129" fill="#083B41" />
-              <polygon points="230,115 140,160 140,174 230,129" fill="#12616A" />
-              <ellipse cx="140" cy="112" rx="56" ry="26" fill="#C7E619" fillOpacity="0.45" />
-              <path
-                d="M140 34 L176 48 V86 C176 112 140 128 140 128 C140 128 104 112 104 86 V48 L140 34 Z"
-                fill="#0B4D54"
-              />
-              <path
-                d="M126 82 L136 92 L156 72"
-                stroke="#C7E619"
-                strokeWidth="5"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            </svg>
-          </div>
-        </section>
-
-        {/* 5. Two-Column Pricing Cards (Deep Teal + Soft Sage) */}
-        <section id="plans" className="rounded-hero bg-vk-stone px-6 py-14 sm:px-12">
-          <div className="mx-auto max-w-xl text-center">
-            <span className="vk-pill-badge border border-vk-border bg-white text-vk-muted">
-              PLANS
-            </span>
-            <h2 className="mt-3 text-3xl font-bold tracking-tight text-vk-ink">
-              Choose your protection tier
-            </h2>
-            <p className="mt-2 text-sm text-vk-muted">
-              Predictable monthly protection for Nigerian SMEs.
-            </p>
-          </div>
-
-          <div className="mx-auto mt-10 grid max-w-3xl gap-6 md:grid-cols-2">
-            {/* Self-Serve SaaS */}
-            <div className="vk-panel flex flex-col justify-between bg-white p-8 text-vk-ink">
-              <div>
-                <div className="text-sm font-semibold text-vk-ink">Self-Serve Agent</div>
-                <div className="mt-3 flex items-baseline gap-1">
-                  <span className="text-3xl font-bold">₦45,000</span>
-                  <span className="text-xs text-vk-muted">/ month</span>
-                </div>
-                <p className="mt-1 text-xs text-vk-muted">Up to 3 workstations</p>
-
-                <ul className="mt-6 space-y-3 border-t border-vk-border pt-5 text-xs text-vk-ink">
-                  <li className="flex items-center gap-2">
-                    <Check className="h-4 w-4 text-vk-teal" /> Client-side AES-256 encryption
-                  </li>
-                  <li className="flex items-center gap-2">
-                    <Check className="h-4 w-4 text-vk-teal" /> Automated daily cloud snapshots
-                  </li>
-                  <li className="flex items-center gap-2">
-                    <Check className="h-4 w-4 text-vk-teal" /> Weekly SHA-256 test restores
-                  </li>
-                </ul>
-              </div>
-
-              <Link
-                href="/login?mode=signup"
-                className="mt-7 inline-block text-xs font-semibold text-vk-teal underline underline-offset-4"
-              >
-                Start pilot
-              </Link>
-            </div>
-
-            {/* Managed SME Package */}
-            <div className="flex flex-col justify-between rounded-card bg-vk-sage p-8 text-vk-ink">
-              <div>
-                <div className="text-sm font-semibold">Managed SME Vault</div>
-                <div className="mt-3 flex items-baseline gap-1">
-                  <span className="text-3xl font-bold">₦150,000</span>
-                  <span className="text-xs text-vk-muted">/ month</span>
-                </div>
-                <p className="mt-1 text-xs text-vk-muted">5 endpoints + 1 local server</p>
-
-                <ul className="mt-6 space-y-3 border-t border-vk-ink/10 pt-5 text-xs text-vk-ink/85">
-                  <li className="flex items-center gap-2">
-                    <Check className="h-4 w-4 text-vk-teal" /> Local Copy A + immutable Copy B
-                  </li>
-                  <li className="flex items-center gap-2">
-                    <Check className="h-4 w-4 text-vk-teal" /> Assisted onboarding &amp; recovery drills
-                  </li>
-                  <li className="flex items-center gap-2">
-                    <Check className="h-4 w-4 text-vk-teal" /> NDPA 2023 compliance audit trail
-                  </li>
-                </ul>
-              </div>
-
-              <Link
-                href="/login?mode=signup"
-                className="mt-7 inline-block text-xs font-semibold text-vk-ink underline underline-offset-4"
-              >
-                Onboard business
-              </Link>
-            </div>
-          </div>
-        </section>
-
-        {/* 6. Bottom CTA Banner */}
-        <section className="rounded-hero bg-vk-stone px-6 py-14 text-center">
-          <div className="mx-auto flex justify-center">
-            <BrandMark />
-          </div>
-          <h2 className="mt-4 text-3xl font-bold tracking-tight text-vk-ink">
-            Protect your records today
-          </h2>
-          <p className="mx-auto mt-2 max-w-md text-sm text-vk-muted">
-            Deploy the agent in under two minutes and verify your first snapshot live.
-          </p>
-          <div className="mt-6 flex justify-center gap-3">
-            <Link href="/login?mode=signup" className="vk-btn-lime">
-              Get started <ChevronRight className="h-4 w-4" />
-            </Link>
-            <Link href="/login" className="vk-btn-outline">
-              Sign in
-            </Link>
           </div>
         </section>
       </main>
 
-      <footer className="border-t border-vk-border bg-white text-vk-ink">
-        <div className="mx-auto flex max-w-6xl flex-col items-center justify-between gap-4 px-6 py-8 sm:flex-row">
+      {/* Footer */}
+      <footer className="border-t border-sb-border bg-sb-bgAlt text-sb-fgLight">
+        <div className="mx-auto flex max-w-6xl flex-col items-center justify-between gap-4 px-4 py-8 sm:flex-row sm:px-6">
           <BrandMark />
-          <div className="flex items-center gap-2 text-xs text-vk-muted">
-            <Lock className="h-3.5 w-3.5 text-vk-teal" />
-            <span>Zero-Knowledge Backup &amp; SHA-256 Verification • NDPA 2023 Ready</span>
+          <div className="flex flex-wrap items-center justify-center gap-6 text-xs text-sb-fgMuted">
+            <span className="inline-flex items-center gap-2 font-medium text-sb-fg">
+              <span className="h-2 w-2 rounded-full bg-sb-brand" />
+              VaultKeep NG
+            </span>
+            <span>Client-Side AES-256 • SHA-256 Manifest Checks • Backblaze B2</span>
           </div>
         </div>
       </footer>

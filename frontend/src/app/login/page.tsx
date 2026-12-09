@@ -40,7 +40,9 @@ function AuthForm() {
         });
         if (signUpErr) throw signUpErr;
         if (signUpData.user && !signUpData.session) {
-          setNotice(`Confirmation email requested for ${email}. Supabase's built-in sender is limited to 2 emails per hour and only delivers to project team addresses. Configure custom SMTP in Supabase Authentication settings for regular signups.`);
+          setNotice(
+            `Check your inbox (${email}) for a confirmation link to activate your workspace.`,
+          );
           return;
         }
       } else {
@@ -63,46 +65,48 @@ function AuthForm() {
       }
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : "Authentication failed";
-      setError(/email rate limit exceeded|over_email_send_rate_limit/i.test(message)
-        ? "Supabase's built-in email sender is limited to 2 messages per hour. Wait for the limit to reset, or configure custom SMTP in Supabase Dashboard > Authentication > SMTP Settings. The built-in sender only delivers to project team members."
-        : message);
+      setError(
+        /email rate limit exceeded|over_email_send_rate_limit/i.test(message)
+          ? "Too many confirmation emails were requested recently. Please wait a few minutes and try again."
+          : message,
+      );
     } finally {
       setLoading(false);
     }
   }
 
   return (
-    <div className="mx-auto grid w-full max-w-5xl gap-8 px-6 py-10 md:grid-cols-12">
-      <div className="flex flex-col justify-between rounded-hero border border-emerald-200 bg-[#eaf7f0] p-8 text-vk-ink md:col-span-5">
+    <div className="mx-auto grid w-full max-w-5xl gap-8 px-4 py-12 sm:px-6 md:grid-cols-12">
+      <div className="sb-card-elevated flex flex-col justify-between bg-sb-bgAlt p-8 md:col-span-5">
         <div>
-          <span className="vk-pill-badge border border-emerald-800/20 bg-white text-vk-teal">
+          <span className="sb-badge border-sb-brandBorder bg-sb-brandSurface text-sb-brandText">
+            <span className="h-2 w-2 rounded-full bg-sb-brand" />
             ZERO-KNOWLEDGE VAULT
           </span>
-          <h1 className="mt-5 text-2xl font-bold tracking-tight sm:text-3xl">
+          <h1 className="mt-5 text-2xl font-semibold tracking-tight text-sb-fg sm:text-3xl">
             Verified backups in minutes.
           </h1>
-          <p className="mt-3 text-sm leading-relaxed text-vk-ink">
-            Client-side encryption keeps your keys on your machines. Every restore is
-            verified via SHA-256.
+          <p className="mt-3 text-base leading-relaxed text-sb-fgLight">
+            Client-side AES-256 encryption keeps keys on your machines. Every restore is verified
+            automatically via SHA-256.
           </p>
         </div>
 
-        <div className="mt-10 space-y-2.5 border-t border-emerald-900/15 pt-5 text-xs font-medium text-vk-ink">
-          <div className="flex items-center gap-2">
-            <ShieldCheck className="h-4 w-4 text-vk-teal" />
+        <div className="mt-10 space-y-3 border-t border-sb-border pt-5 text-sm font-medium text-sb-fgLight">
+          <div className="flex items-center gap-2.5">
+            <ShieldCheck className="h-4 w-4 text-sb-brandText" />
             <span>Automatic SHA-256 restore checks</span>
           </div>
-          <div className="flex items-center gap-2">
-            <Lock className="h-4 w-4 text-vk-teal" />
+          <div className="flex items-center gap-2.5">
+            <Lock className="h-4 w-4 text-sb-brandText" />
             <span>NDPA 2023 compliant metadata trail</span>
           </div>
         </div>
       </div>
 
-      {/* Right Clean White / Stone Form Card */}
-      <div className="vk-panel flex flex-col justify-center p-8 md:col-span-7">
+      <div className="sb-card-elevated flex flex-col justify-center p-8 md:col-span-7">
         <div className="mx-auto w-full max-w-md">
-          <div className="mb-6 inline-flex rounded-pill bg-white p-1 border border-vk-border">
+          <div className="mb-6 inline-flex rounded-lg border border-sb-border bg-sb-bgAlt p-1">
             <button
               type="button"
               onClick={() => {
@@ -110,8 +114,10 @@ function AuthForm() {
                 setError(null);
                 setNotice(null);
               }}
-              className={`rounded-pill px-5 py-1.5 text-xs font-semibold transition-colors ${
-                mode === "login" ? "bg-vk-teal text-white" : "text-vk-muted hover:text-vk-ink"
+              className={`rounded-md px-4 py-1.5 text-sm font-semibold transition-colors ${
+                mode === "login"
+                  ? "border border-sb-borderStrong bg-sb-surface100 text-sb-fg shadow-sm"
+                  : "text-sb-fgMuted hover:text-sb-fg"
               }`}
             >
               Sign in
@@ -123,8 +129,10 @@ function AuthForm() {
                 setError(null);
                 setNotice(null);
               }}
-              className={`rounded-pill px-5 py-1.5 text-xs font-semibold transition-colors ${
-                mode === "signup" ? "bg-vk-teal text-white" : "text-vk-muted hover:text-vk-ink"
+              className={`rounded-md px-4 py-1.5 text-sm font-semibold transition-colors ${
+                mode === "signup"
+                  ? "border border-sb-borderStrong bg-sb-surface100 text-sb-fg shadow-sm"
+                  : "text-sb-fgMuted hover:text-sb-fg"
               }`}
             >
               Create account
@@ -134,91 +142,97 @@ function AuthForm() {
           <form onSubmit={handleSubmit} className="space-y-4">
             {mode === "signup" && (
               <div>
-                <label className="mb-1.5 block text-xs font-medium text-vk-muted">
+                <label htmlFor="org-input" className="mb-1.5 block text-sm font-medium text-sb-fgLight">
                   Business name
                 </label>
                 <input
+                  id="org-input"
                   type="text"
                   required
                   value={org}
                   onChange={(e) => setOrg(e.target.value)}
                   placeholder="Sunrise Clinic"
-                  className="vk-input"
+                  className="sb-input"
                 />
               </div>
             )}
 
             <div>
-              <label className="mb-1.5 block text-xs font-medium text-vk-muted">Email</label>
+              <label htmlFor="email-input" className="mb-1.5 block text-sm font-medium text-sb-fgLight">
+                Email
+              </label>
               <input
+                id="email-input"
                 type="email"
                 required
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="you@company.ng"
-                className="vk-input"
+                className="sb-input"
               />
             </div>
 
             <div>
-              <label className="mb-1.5 block text-xs font-medium text-vk-muted">Password</label>
+              <label htmlFor="password-input" className="mb-1.5 block text-sm font-medium text-sb-fgLight">
+                Password
+              </label>
               <input
+                id="password-input"
                 type="password"
                 required
                 minLength={6}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="••••••••"
-                className="vk-input"
+                className="sb-input"
               />
             </div>
 
             {mode === "signup" && (
-              <label className="flex items-start gap-2.5 rounded-xl bg-white p-3.5 text-xs text-vk-muted border border-vk-border">
+              <label className="flex items-start gap-2.5 rounded-lg border border-sb-border bg-sb-bgAlt p-3.5 text-sm text-sb-fgLight">
                 <input
                   type="checkbox"
                   checked={agreed}
                   onChange={(e) => setAgreed(e.target.checked)}
-                  className="mt-0.5 accent-[#163b2b]"
+                  className="mt-0.5 accent-[#006239]"
                 />
                 <span>
                   I authorize VaultKeep NG to process backup metadata under the{" "}
-                  <strong className="text-vk-ink">NDPA 2023</strong>. Encryption keys remain
-                  solely on our devices.
+                  <strong className="text-sb-fg">NDPA 2023</strong>. Encryption keys remain solely
+                  on our devices.
                 </span>
               </label>
             )}
 
             {error && (
-              <div role="alert" className="rounded-md border border-red-300 bg-red-50 px-3.5 py-2.5 text-sm font-medium text-red-900">
+              <div
+                role="alert"
+                className="rounded-md border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm font-medium text-red-900"
+              >
                 {error}
-                {/email rate limit exceeded|over_email_send_rate_limit/i.test(error) && (
-                  <a
-                    className="mt-2 block font-semibold underline underline-offset-2"
-                    href="https://supabase.com/docs/guides/auth/auth-smtp"
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    Supabase custom SMTP setup
-                  </a>
-                )}
               </div>
             )}
 
             {notice && (
-              <div role="status" className="rounded-md border border-emerald-700 bg-emerald-50 px-3.5 py-2.5 text-sm font-medium text-emerald-950">
+              <div
+                role="status"
+                className="rounded-md border border-sb-brandBorder bg-sb-brandSurface px-3.5 py-2.5 text-sm font-medium text-sb-brandText"
+              >
                 {notice}
               </div>
             )}
-                  className="mt-0.5 accent-[#237a57]"
 
-            <button type="submit" disabled={loading} className="vk-btn-lime w-full py-2.5">
+            <button type="submit" disabled={loading} className="sb-btn-primary w-full py-2.5">
               {loading ? (
                 <>
                   <Spinner />
                   {mode === "login" ? "Signing in" : "Creating workspace"}
                 </>
-              ) : mode === "login" ? "Sign in" : "Create workspace"}
+              ) : mode === "login" ? (
+                "Sign in"
+              ) : (
+                "Create workspace"
+              )}
             </button>
           </form>
         </div>
@@ -229,20 +243,25 @@ function AuthForm() {
 
 export default function LoginPage() {
   return (
-    <div className="min-h-screen bg-white">
-      <header className="mx-auto flex max-w-6xl items-center justify-between px-6 py-4">
-        <Link href="/">
-          <BrandMark />
-        </Link>
-        <Link href="/" className="text-xs font-medium text-vk-muted hover:text-vk-ink">
-          Back to home
-        </Link>
+    <div className="min-h-screen bg-sb-bg text-sb-fg">
+      <header className="border-b border-sb-border bg-sb-bg/85 backdrop-blur-md">
+        <div className="mx-auto flex h-16 max-w-6xl items-center justify-between px-4 sm:px-6">
+          <Link href="/">
+            <BrandMark />
+          </Link>
+          <Link href="/" className="text-sm font-medium text-sb-fgLight hover:text-sb-fg">
+            Back to home
+          </Link>
+        </div>
       </header>
       <Suspense
         fallback={
-          <div className="mx-auto grid max-w-5xl gap-8 px-6 py-10 md:grid-cols-12" aria-label="Loading sign in form">
+          <div
+            className="mx-auto grid max-w-5xl gap-8 px-4 py-12 sm:px-6 md:grid-cols-12"
+            aria-label="Loading sign in form"
+          >
             <Skeleton className="h-72 md:col-span-5" />
-            <div className="vk-panel space-y-4 p-8 md:col-span-7">
+            <div className="sb-card space-y-4 p-8 md:col-span-7">
               <Skeleton className="h-8 w-36" />
               <Skeleton className="h-10 w-full" />
               <Skeleton className="h-10 w-full" />

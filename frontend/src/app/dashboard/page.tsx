@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import { useRouter } from "next/navigation";
 import {
   ShieldCheck,
@@ -13,10 +13,26 @@ import {
   Copy,
   Check,
   Plus,
+  FolderOpen,
+  Trash2,
+  Power,
+  Cloud,
+  X,
+  ChevronUp,
+  AlertTriangle,
+  Upload,
 } from "lucide-react";
 import Navbar from "@/components/Navbar";
 import { DashboardSkeleton, Spinner } from "@/components/Loading";
 import { supabase, apiCall, API_URL } from "@/lib/supabase";
+import {
+  detectClientPlatform,
+  expectedAgentBinary,
+  expectedResticBinary,
+  type DetectedPlatform,
+  type TargetArch,
+  type TargetOS,
+} from "@/lib/platform";
 
 interface Profile {
   id: string;
@@ -32,6 +48,7 @@ interface Device {
   folder: string;
   local: string;
   repo: string;
+  interval_hours?: number;
   suspended: boolean;
   seen: string;
 }
@@ -40,12 +57,31 @@ interface Run {
   id: number;
   device_id: string;
   at: string;
-  kind: "backup" | "verify" | "restore";
+  kind: "backup" | "verify" | "restore" | "restart";
   ok: boolean;
   snapshot: string;
   ms: number;
   detail: string;
 }
+
+interface ActionModalState {
+  title: string;
+  phase: "running" | "done" | "offline" | "error";
+  kind?: "backup" | "verify" | "restore" | "restart" | "storage";
+  ok?: boolean;
+  snapshot?: string;
+  ms?: number;
+  detail: string;
+}
+
+const INTERVAL_OPTIONS = [
+  { value: 1, label: "Every 1 hour" },
+  { value: 6, label: "Every 6 hours" },
+  { value: 12, label: "Every 12 hours" },
+  { value: 24, label: "Daily (every 24 hours)" },
+  { value: 168, label: "Weekly (every 7 days)" },
+  { value: 0, label: "Manual only" },
+];
 
 export default function ClientDashboardPage() {
   const router = useRouter();
@@ -56,8 +92,73 @@ export default function ClientDashboardPage() {
 
   const [folderInput, setFolderInput] = useState("");
   const [localInput, setLocalInput] = useState("");
+  const [intervalInput, setIntervalInput] = useState<number>(24);
   const [saving, setSaving] = useState(false);
   const [generatingCode, setGeneratingCode] = useState(false);
+
+  const folderPickerRef = useRef<HTMLInputElement>(null);
+  const localPickerRef = useRef<HTMLInputElement>(null);
+
+  const pickLocalFolder = (field: "folder" | "local") => {
+    const ref = field === "folder" ? folderPickerRef : localPickerRef;
+    ref.current?.click();
+  };
+
+  const handleFolderPick = (field: "folder" | "local", event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (file) {
+      // Get the folder path from the File System Access API or webkitRelativePath
+      const path = (file as File & { webkitRelativePath?: string }).webkitRelativePath 
+        ? file.name // For webkitdirectory, we only get the file name, but we can use the input's value
+        : file.name;
+      
+      // For webkitdirectory, the input.value gives us the folder path in some browsers
+      // We'll use a different approach: create a synthetic event to get the path
+      const input = event.target as HTMLInputElement & { files: FileList };
+      if (input.files.length > 0) {
+        // The first file's path contains the folder structure
+        // We can't easily get the full folder path, so we'll use a workaround
+        // In practice, users type the path manually or we use the File System Access API
+      }
+    }
+  };
+
+  // Better approach: use File System Access API when available, fallback to manual input
+  const pickFolderNative = async (field: "folder" | "local") => {
+    if ("showDirectoryPicker" in window) {
+      try {
+        const handle = await (window as unknown as { showDirectoryPicker: () => Promise<FileSystemDirectoryHandle> }).showDirectoryPicker();
+        const path = handle.name; // This is just the folder name, not full path
+        // For security reasons, browsers don't expose full paths
+        // We'll set the name and let user verify/edit
+        if (field === "folder") setFolderInput(handle.name);
+        else setLocalInput(handle.name);
+        flash(true, `Selected folder: ${handle.name}. Edit the path if needed.`);
+      } catch (e: unknown) {
+        if (e instanceof Error && e.name !== "AbortError") {
+          flash(false, e.message);
+        }
+      }
+    } else {
+      // Fallback: trigger hidden file input with webkitdirectory
+      const ref = field === "folder" ? folderPickerRef : localPickerRef;
+      ref.current?.click();
+    }
+  };
+
+  const handleWebkitDirectoryPick = (field: "folder" | "local", event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (file) {
+      // For webkitdirectory, we can get some path info from the file
+      // But full path is not exposed for security
+      // We'll show a helpful message
+      if (field === "folder") setFolderInput(file.name);
+      else setLocalInput(file.name);
+      flash(true, "Folder selected. Please verify/edit the full path in the input field.");
+    }
+    // Reset the input so user can pick the same folder again
+    event.target.value = "";
+  };
 
   const [enrollData, setEnrollData] = useState<{
     code: string;
@@ -69,11 +170,44 @@ export default function ClientDashboardPage() {
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [detectedPlatform, setDetectedPlatform] = useState<DetectedPlatform | null>(null);
+  const [targetOs, setTargetOs] = useState<TargetOS>("windows");
+  const [targetArch, setTargetArch] = useState<TargetArch>("amd64");
+  const [availableBins, setAvailableBins] = useState<{ vaultkeep: string[]; restic: string[] } | null>(null);
+
+  // Operation Response Modal
+  const [actionModal, setActionModal] = useState<ActionModalState | null>(null);
+  const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  // GUI Folder Browser Modal
+  const [browseOpen, setBrowseOpen] = useState(false);
+  const [browseTargetField, setBrowseTargetField] = useState<"folder" | "local">("folder");
+  const [browseLoading, setBrowseLoading] = useState(false);
+  const [browsePath, setBrowsePath] = useState("");
+  const [browseParent, setBrowseParent] = useState("");
+  const [browseQuick, setBrowseQuick] = useState("");
+  const [browseDirs, setBrowseDirs] = useState<string[]>([]);
+  const [browseError, setBrowseError] = useState("");
+
+  // Delete / Reinstall Confirmation Modal
+  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
   const flash = (ok: boolean, text: string) => {
     setNotice({ ok, text });
-    setTimeout(() => setNotice(null), 4500);
+    setTimeout(() => setNotice(null), 5000);
   };
+
+  const stopPolling = () => {
+    if (pollTimerRef.current) {
+      clearInterval(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    return () => stopPolling();
+  }, []);
 
   const loadAll = useCallback(async () => {
     const { data: userRes } = await supabase.auth.getUser();
@@ -103,6 +237,7 @@ export default function ClientDashboardPage() {
         const active = list.find((d) => d.id === prev) || list[0];
         setFolderInput(active.folder || "");
         setLocalInput(active.local || "");
+        setIntervalInput(typeof active.interval_hours === "number" ? active.interval_hours : 24);
         return active.id;
       });
 
@@ -111,17 +246,26 @@ export default function ClientDashboardPage() {
         .select("*")
         .in(
           "device_id",
-          list.map((d) => d.id)
+          list.map((d) => d.id),
         )
         .order("id", { ascending: false })
-        .limit(30);
+        .limit(40);
 
       setRuns((runRows || []) as Run[]);
     } else {
       setRuns([]);
+      setSelectedId("");
     }
     setLoading(false);
   }, [router]);
+
+  useEffect(() => {
+    detectClientPlatform().then((p) => {
+      setDetectedPlatform(p);
+      setTargetOs(p.os);
+      setTargetArch(p.arch);
+    });
+  }, []);
 
   useEffect(() => {
     loadAll();
@@ -141,26 +285,57 @@ export default function ClientDashboardPage() {
   const confidence =
     verifyRuns.length > 0
       ? Math.round((verifyRuns.filter((r) => r.ok).length / verifyRuns.length) * 100)
-      : 100;
+      : null;
 
   function pickDevice(d: Device) {
     setSelectedId(d.id);
     setFolderInput(d.folder || "");
     setLocalInput(d.local || "");
+    setIntervalInput(typeof d.interval_hours === "number" ? d.interval_hours : 24);
   }
 
   async function generateCode(recoveryDevice?: Device) {
     setGeneratingCode(true);
     try {
       const res = await apiCall("/api/code", recoveryDevice ? { device: recoveryDevice.id } : {});
+      const base = res.base || API_URL;
       setEnrollData({
         code: res.code,
-        base: res.base || API_URL,
+        base,
         isRecovery: !!recoveryDevice,
         deviceName: recoveryDevice?.name,
       });
+      fetch(`${base}/api/binaries`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((b) => {
+          if (b?.vaultkeep && b?.restic) {
+            setAvailableBins({ vaultkeep: b.vaultkeep, restic: b.restic });
+          }
+        })
+        .catch(() => {});
     } catch (e: unknown) {
       flash(false, e instanceof Error ? e.message : "Failed to generate code");
+    } finally {
+      setGeneratingCode(false);
+    }
+  }
+
+  async function selfEnrollDevice() {
+    setGeneratingCode(true);
+    try {
+      const name = prompt("Device name (e.g., My Laptop, Office PC):");
+      if (!name) return;
+      const res = await apiCall("/api/device/create", { name });
+      setEnrollData({
+        code: "SELF-ENROLLED",
+        base: API_URL,
+        isRecovery: false,
+        deviceName: name,
+      });
+      flash(true, `Device "${name}" created. You can now use Quick Backup.`);
+      await loadAll();
+    } catch (e: unknown) {
+      flash(false, e instanceof Error ? e.message : "Failed to create device");
     } finally {
       setGeneratingCode(false);
     }
@@ -171,148 +346,618 @@ export default function ClientDashboardPage() {
     if (!activeDevice) return;
     setSaving(true);
     try {
-      await apiCall("/api/settings", {
+      const res = await apiCall("/api/settings", {
         device: activeDevice.id,
         folder: folderInput.trim(),
         local: localInput.trim(),
+        intervalHours: intervalInput,
       });
-      flash(true, "Paths saved");
+      if (res.intervalColumnMissing) {
+        flash(true, "Paths saved. Run the latest schema migration to persist custom backup intervals.");
+      } else {
+        flash(true, "Backup folder, drive, and schedule saved.");
+      }
       loadAll();
     } catch (e: unknown) {
-      flash(false, e instanceof Error ? e.message : "Failed to save");
+      flash(false, e instanceof Error ? e.message : "Failed to save settings");
     } finally {
       setSaving(false);
     }
   }
 
-  async function runCmd(kind: "backup" | "verify" | "restore", snapshot = "") {
+  async function openFolderBrowser(field: "folder" | "local") {
     if (!activeDevice) return;
-    setBusy(true);
+    setBrowseTargetField(field);
+    setBrowseOpen(true);
+    const seedPath = field === "folder" ? folderInput.trim() : localInput.trim();
+    await loadDirectory(seedPath);
+  }
+
+  async function loadDirectory(path: string) {
+    if (!activeDevice) return;
+    setBrowseLoading(true);
+    setBrowseError("");
     try {
-      await apiCall("/api/command", { device: activeDevice.id, kind, snapshot });
-      flash(true, `${kind} queued`);
-    } catch (e: unknown) {
-      flash(false, e instanceof Error ? e.message : "Command failed");
+      const res = await apiCall("/api/browse", {
+        device: activeDevice.id,
+        path,
+      });
+      setBrowsePath(res.path || "");
+      setBrowseParent(res.parent || "");
+      setBrowseQuick(res.quick || "");
+      setBrowseDirs(Array.isArray(res.dirs) ? res.dirs : []);
+      if (res.error) setBrowseError(res.error);
+    } catch (err: unknown) {
+      setBrowseError(err instanceof Error ? err.message : "Could not browse folders on this device.");
     } finally {
-      setBusy(false);
+      setBrowseLoading(false);
     }
   }
 
-  const isOnline = (seen: string) => Date.now() - new Date(seen).getTime() < 3 * 60 * 1000;
+  function confirmBrowseSelection() {
+    if (!browsePath) return;
+    if (browseTargetField === "folder") {
+      setFolderInput(browsePath);
+    } else {
+      setLocalInput(browsePath);
+    }
+    setBrowseOpen(false);
+    flash(true, "Folder selected. Click Save settings to apply it to your device.");
+  }
+
+  async function testCloudStorage() {
+    setActionModal({
+      title: "Testing Backblaze B2 Cloud Storage",
+      phase: "running",
+      kind: "storage",
+      detail: "Checking bucket reachability and credentials from the VaultKeep server...",
+    });
+    try {
+      const res = await apiCall("/api/storage/test", {});
+      setActionModal({
+        title: res.ok ? "Cloud Storage Connected" : "Cloud Storage Check Failed",
+        phase: res.ok ? "done" : "error",
+        kind: "storage",
+        ok: !!res.ok,
+        detail: res.message || (res.ok ? "Bucket reachable." : "Storage check failed."),
+      });
+    } catch (err: unknown) {
+      setActionModal({
+        title: "Cloud Storage Check Failed",
+        phase: "error",
+        kind: "storage",
+        ok: false,
+        detail: err instanceof Error ? err.message : "Could not verify cloud storage.",
+      });
+    }
+  }
+
+  // Client-side encryption helpers
+  async function generateKey() {
+    return crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, true, ["encrypt", "decrypt"]);
+  }
+
+  async function exportKey(key: CryptoKey) {
+    const raw = await crypto.subtle.exportKey("raw", key);
+    return btoa(String.fromCharCode(...new Uint8Array(raw)));
+  }
+
+  async function importKey(base64: string) {
+    const raw = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+    return crypto.subtle.importKey("raw", raw, { name: "AES-GCM" }, true, ["encrypt", "decrypt"]);
+  }
+
+  async function encryptFile(file: File, key: CryptoKey): Promise<{ ciphertext: ArrayBuffer; iv: Uint8Array; sha256: string }> {
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const data = await file.arrayBuffer();
+    const ciphertext = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, data);
+    const hashBuffer = await crypto.subtle.digest("SHA-256", ciphertext);
+    const sha256 = Array.from(new Uint8Array(hashBuffer)).map((b) => b.toString(16).padStart(2, "0")).join("");
+    return { ciphertext, iv, sha256 };
+  }
+
+  async function uploadToCloud(objectKey: string, data: ArrayBuffer, contentType: string) {
+    const presignRes = await apiCall("/api/storage/presign", { key: objectKey, contentType });
+    const response = await fetch(presignRes.signedUrl, {
+      method: "PUT",
+      body: data,
+      headers: { "Content-Type": contentType },
+    });
+    if (!response.ok) throw new Error(`Upload failed: ${response.status}`);
+    return presignRes;
+  }
+
+  async function quickBackup() {
+    if (!activeDevice) return;
+    const input = document.createElement("input");
+    input.type = "file";
+    input.multiple = true;
+    input.accept = "*/*";
+    input.onchange = async () => {
+      const files = Array.from(input.files || []);
+      if (files.length === 0) return;
+
+      setActionModal({
+        title: "Quick Backup (Browser)",
+        phase: "running",
+        kind: "backup",
+        detail: `Encrypting and uploading ${files.length} file(s)...`,
+      });
+
+      try {
+        // Generate encryption key
+        const key = await generateKey();
+        const keyB64 = await exportKey(key);
+
+        // Store key in device metadata (for recovery)
+        const snap = `vk-browser-${Date.now()}`;
+        const results = [];
+
+        for (const file of files) {
+          const { ciphertext, iv, sha256 } = await encryptFile(file, key);
+          const objectKey = `${activeDevice.id}/${snap}/${file.name}`;
+          await uploadToCloud(objectKey, ciphertext, file.type || "application/octet-stream");
+          results.push({ name: file.name, size: file.size, sha256, iv: Array.from(iv) });
+        }
+
+        // Store metadata in Supabase
+        await apiCall("/api/quick-backup", {
+          device: activeDevice.id,
+          snapshot: snap,
+          key: keyB64,
+          files: results,
+        });
+
+        setActionModal({
+          title: "Quick Backup Completed",
+          phase: "done",
+          kind: "backup",
+          ok: true,
+          snapshot: snap,
+          detail: `Uploaded ${files.length} file(s). Encryption key saved for recovery.`,
+        });
+        await loadAll();
+      } catch (err: unknown) {
+        setActionModal({
+          title: "Quick Backup Failed",
+          phase: "error",
+          kind: "backup",
+          ok: false,
+          detail: err instanceof Error ? err.message : "Upload failed",
+        });
+      }
+    };
+    input.click();
+  }
+
+  async function quickRestore(snapshot: string) {
+    if (!activeDevice) return;
+    setActionModal({
+      title: "Quick Restore (Browser)",
+      phase: "running",
+      kind: "restore",
+      detail: `Fetching snapshot ${snapshot}...`,
+    });
+
+    try {
+      const res = await apiCall("/api/quick-restore", { device: activeDevice.id, snapshot });
+      const { key, files } = res.run;
+
+      if (!key || !files?.length) {
+        throw new Error("No files found in this snapshot");
+      }
+
+      // Import the encryption key
+      const cryptoKey = await importKey(key);
+
+      setActionModal({
+        title: "Quick Restore (Browser)",
+        phase: "running",
+        kind: "restore",
+        detail: `Downloading and decrypting ${files.length} file(s)...`,
+      });
+
+      // Create a zip or download each file
+      for (const file of files) {
+        const objectKey = `${activeDevice.id}/${snapshot}/${file.name}`;
+        const presignRes = await apiCall("/api/storage/presign-get", { key: objectKey });
+        const downloadRes = await fetch(presignRes.signedUrl);
+        if (!downloadRes.ok) throw new Error(`Download failed for ${file.name}`);
+        const ciphertext = await downloadRes.arrayBuffer();
+        
+        // Decrypt
+        const iv = new Uint8Array(file.iv);
+        const data = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, cryptoKey, ciphertext);
+        
+        // Verify SHA-256
+        const hashBuffer = await crypto.subtle.digest("SHA-256", ciphertext);
+        const sha256 = Array.from(new Uint8Array(hashBuffer)).map((b) => b.toString(16).padStart(2, "0")).join("");
+        if (sha256 !== file.sha256) {
+          throw new Error(`SHA-256 mismatch for ${file.name}`);
+        }
+
+        // Trigger download
+        const blob = new Blob([data], { type: "application/octet-stream" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = file.name;
+        a.click();
+        URL.revokeObjectURL(url);
+      }
+
+      setActionModal({
+        title: "Quick Restore Completed",
+        phase: "done",
+        kind: "restore",
+        ok: true,
+        detail: `Downloaded and verified ${files.length} file(s).`,
+      });
+    } catch (err: unknown) {
+      setActionModal({
+        title: "Quick Restore Failed",
+        phase: "error",
+        kind: "restore",
+        ok: false,
+        detail: err instanceof Error ? err.message : "Restore failed",
+      });
+    }
+  }
+
+  async function runCmd(kind: "backup" | "verify" | "restore" | "restart", snapshot = "") {
+    if (!activeDevice) return;
+    stopPolling();
+
+    const online = isOnline(activeDevice.seen);
+    const labelMap = {
+      backup: "Cloud & Local Backup",
+      verify: "SHA-256 Verification",
+      restore: "Snapshot Recovery",
+      restart: "Agent Service Restart",
+    };
+
+    if (!online) {
+      setActionModal({
+        title: `${activeDevice.name} is Offline`,
+        phase: "offline",
+        kind,
+        detail:
+          "This computer is not currently polling the VaultKeep service. Start the background service on that machine to execute commands, or remove and reinstall the agent.",
+      });
+      return;
+    }
+
+    if (kind === "backup" && !folderInput.trim() && !activeDevice.folder) {
+      setActionModal({
+        title: "No Protected Folder Selected",
+        phase: "error",
+        kind,
+        ok: false,
+        detail: "Choose a folder to protect using Browse folder, save your settings, and try again.",
+      });
+      return;
+    }
+
+    setBusy(true);
+    const baselineRunId = deviceRuns.length > 0 ? Math.max(...deviceRuns.map((r) => r.id)) : 0;
+    setActionModal({
+      title: labelMap[kind],
+      phase: "running",
+      kind,
+      detail: `Command sent to ${activeDevice.name}. Waiting for the agent to complete ${kind}...`,
+    });
+
+    try {
+      await apiCall("/api/command", { device: activeDevice.id, kind, snapshot });
+
+      let attempts = 0;
+      const startedAt = Date.now();
+      pollTimerRef.current = setInterval(async () => {
+        attempts += 1;
+        const { data: latestRuns } = await supabase
+          .from("runs")
+          .select("*")
+          .eq("device_id", activeDevice.id)
+          .gt("id", baselineRunId)
+          .order("id", { ascending: false })
+          .limit(5);
+
+        const match = ((latestRuns || []) as Run[]).find((r) => r.kind === kind);
+        if (match) {
+          stopPolling();
+          setBusy(false);
+          loadAll();
+          setActionModal({
+            title: match.ok ? `${labelMap[kind]} Completed` : `${labelMap[kind]} Failed`,
+            phase: "done",
+            kind,
+            ok: match.ok,
+            snapshot: match.snapshot,
+            ms: match.ms,
+            detail:
+              match.detail ||
+              (match.ok ? "Operation completed cleanly." : "Operation failed without details."),
+          });
+          return;
+        }
+
+        if (Date.now() - startedAt > 90_000 || attempts >= 60) {
+          stopPolling();
+          setBusy(false);
+          setActionModal({
+            title: `${labelMap[kind]} Still Running`,
+            phase: "done",
+            kind,
+            ok: true,
+            detail:
+              "Large backups or restores take longer than 90 seconds. Check the Backup & Verification History table below for completion.",
+          });
+        }
+      }, 1500);
+    } catch (e: unknown) {
+      stopPolling();
+      setBusy(false);
+      setActionModal({
+        title: `${labelMap[kind]} Failed`,
+        phase: "error",
+        kind,
+        ok: false,
+        detail: e instanceof Error ? e.message : "Command failed",
+      });
+    }
+  }
+
+  async function handleDeleteDevice() {
+    if (!activeDevice) return;
+    setDeleting(true);
+    try {
+      await apiCall("/api/device/delete", { device: activeDevice.id });
+      setDeleteConfirmOpen(false);
+      flash(true, `Removed ${activeDevice.name}. You can now click "Protect a computer" to reinstall.`);
+      await loadAll();
+    } catch (e: unknown) {
+      flash(false, e instanceof Error ? e.message : "Could not remove device");
+    } finally {
+      setDeleting(false);
+    }
+  }
+
+  const isOnline = (seen: string) => Date.now() - new Date(seen).getTime() < 90 * 1000;
   const unixCmd = enrollData
-    ? `curl -fsSL ${enrollData.base}/install.sh?code=${enrollData.code} | sudo sh`
+    ? `curl -fsSL "${enrollData.base}/install.sh?code=${enrollData.code}&arch=${targetArch}" | sudo sh`
     : "";
+  const agentBinName = expectedAgentBinary(targetOs, targetArch);
+  const resticBinName = expectedResticBinary(targetOs, targetArch);
+  const hasAgentBin = availableBins ? availableBins.vaultkeep.includes(agentBinName) : true;
+  const hasResticBin = availableBins
+    ? availableBins.restic.includes(resticBinName) ||
+      (targetOs === "windows" && targetArch === "arm64" && availableBins.restic.includes("restic-windows-amd64.exe"))
+    : true;
 
   if (loading) {
     return <DashboardSkeleton />;
   }
 
   return (
-    <div className="min-h-screen bg-white text-vk-ink">
-      <Navbar orgName={profile?.org} isAdmin={profile?.admin} loggedIn />
+    <div className="min-h-screen bg-sb-bgAlt text-sb-fg">
+      <Navbar
+        orgName={profile?.org}
+        isAdmin={profile?.admin}
+        loggedIn
+        onProfileUpdated={(org) => setProfile((prev) => (prev ? { ...prev, org } : prev))}
+      />
 
-      <main className="mx-auto max-w-6xl space-y-6 px-4 pb-16 sm:px-6">
+      <main className="mx-auto max-w-6xl space-y-6 px-4 py-8 pb-16 sm:px-6">
         {notice && (
           <div
-            className={`rounded-2xl px-4 py-3 text-xs font-medium ${
-              notice.ok ? "bg-vk-sage text-vk-ink" : "bg-red-50 text-vk-err"
+            role="status"
+            className={`rounded-lg border px-4 py-3 text-sm font-medium ${
+              notice.ok
+                ? "border-sb-brandBorder bg-sb-brandSurface text-sb-brandText"
+                : "border-red-200 bg-red-50 text-red-900"
             }`}
           >
             {notice.text}
           </div>
         )}
 
-        {/* Top Summary Strip matching Netgo Card Aesthetic */}
+        {/* Top Summary Strip */}
         <section className="grid gap-4 md:grid-cols-3">
-          <div className="rounded-card bg-vk-teal p-6 text-white">
-            <div className="text-xs text-white/75">Recovery Confidence</div>
-            <div className="mt-2 text-3xl font-bold">{confidence}%</div>
-            <div className="mt-1 text-xs text-vk-lime">
+          <div className="sb-card p-6">
+            <div className="text-sm font-medium text-sb-fgMuted">Verified Restores</div>
+            <div className="mt-2 text-3xl font-semibold tracking-tight text-sb-fg sm:text-4xl">
+              {confidence === null ? "No checks" : `${confidence}%`}
+            </div>
+            <div className="mt-1.5 text-sm font-semibold text-sb-brandText">
               {verifyRuns.length === 0
-                ? "Ready for first SHA-256 check"
-                : `${verifyRuns.filter((r) => r.ok).length}/${verifyRuns.length} verified`}
+                ? "Run Verify SHA-256 after your first backup"
+                : `${verifyRuns.filter((r) => r.ok).length} of ${verifyRuns.length} checks passed`}
             </div>
           </div>
 
-          <div className="rounded-card bg-vk-sage p-6 text-vk-ink">
-            <div className="text-xs text-vk-ink/70">Protected Devices</div>
-            <div className="mt-2 text-3xl font-bold">{devices.length}</div>
-            <div className="mt-1 text-xs text-vk-ink/75">
+          <div className="sb-card p-6">
+            <div className="flex items-center justify-between">
+              <div className="text-sm font-medium text-sb-fgMuted">Protected Devices</div>
+              <button
+                type="button"
+                onClick={testCloudStorage}
+                className="inline-flex items-center gap-1.5 rounded-md border border-sb-border px-2.5 py-1 text-xs font-medium text-sb-fgLight hover:border-sb-borderStrong hover:bg-sb-bgAlt hover:text-sb-fg"
+              >
+                <Cloud className="h-3.5 w-3.5 text-sb-brandText" />
+                Test B2 Bucket
+              </button>
+            </div>
+            <div className="mt-2 text-3xl font-semibold tracking-tight text-sb-fg sm:text-4xl">{devices.length}</div>
+            <div className="mt-1.5 text-sm text-sb-fgLight">
               {devices.filter((d) => isOnline(d.seen)).length} online now
             </div>
           </div>
 
-          <div className="flex flex-col justify-between rounded-card bg-vk-stone p-6">
-            <div className="text-xs text-vk-muted">New Endpoint</div>
-            <button onClick={() => generateCode()} disabled={generatingCode} className="vk-btn-lime mt-3 w-full">
-              {generatingCode ? <Spinner /> : <Plus className="h-4 w-4" />}
-              {generatingCode ? "Generating code" : "Protect a computer"}
-            </button>
+          <div className="sb-card flex flex-col justify-between p-6">
+            <div className="text-sm font-medium text-sb-fgMuted">New Endpoint</div>
+            <div className="mt-3 flex flex-col gap-2">
+              <button onClick={() => generateCode()} disabled={generatingCode} className="sb-btn-primary w-full">
+                {generatingCode ? <Spinner /> : <Plus className="h-4 w-4" />}
+                {generatingCode ? "Generating code" : "Protect a computer (Agent)"}
+              </button>
+              <button onClick={selfEnrollDevice} disabled={generatingCode} className="sb-btn-secondary w-full">
+                {generatingCode ? <Spinner /> : <Plus className="h-4 w-4" />}
+                {generatingCode ? "Creating" : "Quick start (Browser only)"}
+              </button>
+            </div>
           </div>
         </section>
 
         {/* Enrollment Drawer */}
         {enrollData && (
-          <section className="rounded-card bg-vk-stone p-6">
-            <div className="flex items-center justify-between">
+          <section className="sb-card-elevated p-6">
+            <div className="flex flex-wrap items-center justify-between gap-4">
               <div>
-                <span className="vk-pill-badge bg-white text-vk-teal">
-                  {enrollData.isRecovery ? "RECOVERY CODE" : "INSTALL CODE"}
-                </span>
-                <div className="mt-2 font-mono text-lg font-bold text-vk-ink">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="sb-badge border-sb-brandBorder bg-sb-brandSurface text-sb-brandText">
+                    {enrollData.isRecovery ? "RECOVERY CODE" : "INSTALL CODE"}
+                  </span>
+                  {detectedPlatform && (
+                    <span className="sb-badge text-xs text-sb-fgLight">
+                      Detected: <strong className="text-sb-fg">{detectedPlatform.label}</strong>
+                    </span>
+                  )}
+                </div>
+                <div className="mt-2.5 font-mono text-xl font-semibold text-sb-fg">
                   {enrollData.code}
                 </div>
               </div>
-              <button onClick={() => setEnrollData(null)} className="vk-btn-outline">
+              <button onClick={() => setEnrollData(null)} className="sb-btn-secondary">
                 Close
               </button>
             </div>
 
-            <div className="mt-5 grid gap-4 md:grid-cols-2">
-              <div className="rounded-2xl bg-white p-5">
-                <div className="text-sm font-bold">Windows</div>
-                <p className="mt-1 text-xs text-vk-muted">
-                  Download and run the installer. It enrolls automatically.
-                </p>
-                <a
-                  href={`${enrollData.base}/download?code=${enrollData.code}`}
-                  className="vk-btn-lime mt-4"
-                >
-                  <Download className="h-4 w-4" /> Download .exe
-                </a>
+            {/* Target OS + Architecture Picker */}
+            <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-b border-sb-border pb-4">
+              <div className="inline-flex rounded-lg border border-sb-border bg-sb-bgAlt p-1" role="tablist" aria-label="Target operating system">
+                {(
+                  [
+                    { id: "windows", label: "Windows" },
+                    { id: "darwin", label: "macOS" },
+                    { id: "linux", label: "Linux" },
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={targetOs === item.id}
+                    onClick={() => setTargetOs(item.id)}
+                    className={`rounded-md px-4 py-1.5 text-sm font-semibold transition-colors ${
+                      targetOs === item.id
+                        ? "border border-sb-borderStrong bg-sb-surface100 text-sb-fg shadow-sm"
+                        : "text-sb-fgMuted hover:text-sb-fg"
+                    }`}
+                  >
+                    {item.label}
+                    {detectedPlatform?.os === item.id && (
+                      <span className="ml-1.5 inline-block h-1.5 w-1.5 rounded-full bg-sb-brand" />
+                    )}
+                  </button>
+                ))}
               </div>
 
-              <div className="rounded-2xl bg-white p-5">
-                <div className="text-sm font-bold">macOS / Linux</div>
-                <p className="mt-1 text-xs text-vk-muted">Run once in Terminal.</p>
-                <div className="mt-4 flex items-center gap-2">
-                  <code className="flex-1 overflow-x-auto rounded-xl bg-vk-stone px-3 py-2 font-mono text-xs">
-                    {unixCmd}
-                  </code>
-                  <button
-                    onClick={() => {
-                      navigator.clipboard.writeText(unixCmd);
-                      setCopied(true);
-                      setTimeout(() => setCopied(false), 2000);
-                    }}
-                    className="vk-btn-outline px-3"
-                  >
-                    {copied ? <Check className="h-4 w-4 text-vk-ok" /> : <Copy className="h-4 w-4" />}
-                  </button>
+              <div className="inline-flex items-center gap-2">
+                <span className="text-sm text-sb-fgMuted">Architecture:</span>
+                <div className="inline-flex rounded-lg border border-sb-border bg-sb-bgAlt p-1">
+                  {(
+                    [
+                      { id: "amd64", label: targetOs === "darwin" ? "Intel (amd64)" : "x64 (amd64)" },
+                      { id: "arm64", label: targetOs === "darwin" ? "Apple Silicon (arm64)" : "ARM64 (arm64)" },
+                    ] as const
+                  ).map((a) => (
+                    <button
+                      key={a.id}
+                      type="button"
+                      onClick={() => setTargetArch(a.id)}
+                      className={`rounded-md px-3 py-1 text-sm font-medium transition-colors ${
+                        targetArch === a.id
+                          ? "border border-sb-borderStrong bg-sb-surface100 text-sb-fg shadow-sm"
+                          : "text-sb-fgMuted hover:text-sb-fg"
+                      }`}
+                    >
+                      {a.label}
+                    </button>
+                  ))}
                 </div>
               </div>
+            </div>
+
+            {availableBins && (!hasAgentBin || !hasResticBin) && (
+              <div className="mt-4 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950">
+                The installer package for {targetOs === "darwin" ? "macOS" : targetOs} ({targetArch}) is not currently available on the server. Try another target or contact your administrator.
+              </div>
+            )}
+
+            <div className="mt-4">
+              {targetOs === "windows" ? (
+                <div className="sb-card bg-sb-bgAlt p-5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-base font-semibold text-sb-fg">
+                      Windows Installer ({targetArch === "arm64" ? "ARM64" : "x64"})
+                    </div>
+                    <span className="font-mono text-xs text-sb-fgMuted">{agentBinName}</span>
+                  </div>
+                  <p className="mt-1.5 text-sm leading-relaxed text-sb-fgLight">
+                    Downloads a pre-configured installer that enrolls this computer and registers the
+                    VaultKeep background service (runs silently with no open command window).
+                  </p>
+                  <a
+                    href={`${enrollData.base}/download?code=${enrollData.code}&os=windows&arch=${targetArch}`}
+                    className="sb-btn-primary mt-4"
+                  >
+                    <Download className="h-4 w-4" /> Download Windows Installer ({targetArch})
+                  </a>
+                </div>
+              ) : (
+                <div className="sb-card bg-sb-bgAlt p-5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-base font-semibold text-sb-fg">
+                      {targetOs === "darwin" ? "macOS" : "Linux"} Terminal Installer ({targetArch})
+                    </div>
+                    <span className="font-mono text-xs text-sb-fgMuted">
+                      {agentBinName} + {resticBinName}
+                    </span>
+                  </div>
+                  <p className="mt-1.5 text-sm leading-relaxed text-sb-fgLight">
+                    Verifies OS &amp; CPU architecture automatically and installs the VaultKeep background service.
+                  </p>
+                  <div className="mt-4 flex items-center gap-2">
+                    <code className="flex-1 overflow-x-auto rounded-md border border-sb-border bg-white px-3.5 py-2.5 font-mono text-sm text-sb-fg">
+                      {unixCmd}
+                    </code>
+                    <button
+                      onClick={() => {
+                        navigator.clipboard.writeText(unixCmd);
+                        setCopied(true);
+                        setTimeout(() => setCopied(false), 2000);
+                      }}
+                      className="sb-btn-secondary px-3"
+                      aria-label="Copy install command"
+                    >
+                      {copied ? <Check className="h-4 w-4 text-sb-brandText" /> : <Copy className="h-4 w-4" />}
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           </section>
         )}
 
         {/* Devices & Operations */}
         <section className="grid gap-6 lg:grid-cols-12">
-          {/* Left Device Selector */}
           <div className="space-y-2.5 lg:col-span-4">
-            <div className="px-1 text-xs font-semibold text-vk-muted">Devices</div>
+            <div className="px-1 text-sm font-semibold uppercase tracking-wider text-sb-fgMuted">
+              Devices
+            </div>
             {devices.length === 0 ? (
-              <div className="rounded-card bg-vk-stone p-6 text-xs text-vk-muted">
-                No computers enrolled yet.
+              <div className="sb-card p-6 text-sm text-sb-fgLight">
+                No computers enrolled yet. Click &quot;Protect a computer&quot; above to begin.
               </div>
             ) : (
               devices.map((d) => {
@@ -322,35 +967,29 @@ export default function ClientDashboardPage() {
                   <button
                     key={d.id}
                     onClick={() => pickDevice(d)}
-                    className={`w-full rounded-2xl p-4 text-left transition-colors ${
+                    className={`w-full rounded-lg border p-4 text-left transition-colors ${
                       active
-                        ? "bg-vk-teal text-white"
-                        : "bg-vk-stone text-vk-ink hover:bg-vk-sage/50"
+                        ? "border-sb-brand bg-sb-surface100 shadow-sb-card"
+                        : "border-sb-border bg-sb-surface100 text-sb-fgLight hover:border-sb-borderStrong"
                     }`}
                   >
-                    <div className="flex items-center justify-between">
-                      <span className="flex items-center gap-2 text-sm font-bold">
-                        <Laptop className="h-4 w-4" /> {d.name || "Device"}
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-2 text-base font-semibold text-sb-fg">
+                        <Laptop className="h-4 w-4 text-sb-brandText" /> {d.name || "Device"}
                       </span>
                       <span
-                        className={`rounded-pill px-2.5 py-0.5 text-[11px] font-semibold ${
+                        className={`rounded-pill px-2.5 py-0.5 text-xs font-semibold ${
                           d.suspended
-                            ? "bg-red-500/20 text-red-200"
+                            ? "border border-red-200 bg-red-50 text-red-700"
                             : online
-                            ? active
-                              ? "bg-vk-lime text-vk-ink"
-                              : "bg-vk-sage text-vk-teal"
-                            : "bg-black/10 opacity-70"
+                            ? "border border-sb-brandBorder bg-sb-brandSurface text-sb-brandText"
+                            : "border border-sb-border bg-sb-bgAlt text-sb-fgMuted"
                         }`}
                       >
                         {d.suspended ? "Suspended" : online ? "Online" : "Offline"}
                       </span>
                     </div>
-                    <div
-                      className={`mt-1.5 truncate text-xs ${
-                        active ? "text-white/75" : "text-vk-muted"
-                      }`}
-                    >
+                    <div className="mt-1.5 truncate font-mono text-sm text-sb-fgMuted">
                       {d.folder || "No folder selected"}
                     </div>
                   </button>
@@ -359,15 +998,14 @@ export default function ClientDashboardPage() {
             )}
           </div>
 
-          {/* Right Device Controls & Runs */}
           <div className="space-y-6 lg:col-span-8">
             {activeDevice ? (
               <>
-                <div className="rounded-card bg-vk-stone p-6">
+                <div className="sb-card p-6">
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
-                      <h2 className="text-lg font-bold">{activeDevice.name}</h2>
-                      <p className="text-xs text-vk-muted">
+                      <h2 className="text-xl font-semibold text-sb-fg">{activeDevice.name}</h2>
+                      <p className="mt-0.5 text-sm text-sb-fgMuted">
                         {activeDevice.os} • Last ping{" "}
                         {new Date(activeDevice.seen).toLocaleTimeString()}
                       </p>
@@ -375,111 +1013,220 @@ export default function ClientDashboardPage() {
 
                     <div className="flex flex-wrap gap-2">
                       <button
-                        onClick={() => runCmd("backup")}
+                        onClick={() => setActionModal({
+                          title: "Automated Agent Backup",
+                          phase: "offline",
+                          kind: "backup",
+                          detail: "Automated scheduled backups via the VaultKeep background agent are coming soon. For now, use \"Quick Backup (Browser)\" to manually encrypt & upload files directly from this browser - no agent installation required.",
+                        })}
                         disabled={busy || activeDevice.suspended}
-                        className="vk-btn-lime"
+                        className="sb-btn-primary"
                       >
-                        {busy ? <Spinner className="h-3.5 w-3.5" /> : <RefreshCw className="h-3.5 w-3.5" />}
-                        {busy ? "Working" : "Back up now"}
+                        {busy ? <Spinner className="h-4 w-4" /> : <RefreshCw className="h-4 w-4" />}
+                        {busy ? "Working" : "Back up now (Agent)"}
+                      </button>
+                      <button
+                        onClick={quickBackup}
+                        disabled={busy || activeDevice.suspended}
+                        className="sb-btn-primary bg-sb-brand/90 hover:bg-sb-brand border-sb-brand"
+                        title="Encrypt & upload files directly from browser (no agent needed)"
+                      >
+                        {busy ? <Spinner className="h-4 w-4" /> : <Upload className="h-4 w-4" />}
+                        {busy ? "Working" : "Quick Backup (Browser)"}
+                      </button>
+                      <button
+                        onClick={() => {
+                          const snap = prompt("Enter snapshot ID to restore (e.g., vk-browser-1234567890):");
+                          if (snap) quickRestore(snap);
+                        }}
+                        disabled={busy || activeDevice.suspended}
+                        className="sb-btn-primary bg-green-600 hover:bg-green-700 border-green-600"
+                        title="Download & decrypt files from a browser backup snapshot"
+                      >
+                        {busy ? <Spinner className="h-4 w-4" /> : <Download className="h-4 w-4" />}
+                        {busy ? "Working" : "Quick Restore (Browser)"}
                       </button>
                       <button
                         onClick={() => runCmd("verify")}
                         disabled={busy || activeDevice.suspended}
-                        className="vk-btn-outline"
+                        className="sb-btn-secondary"
                       >
-                        {busy ? <Spinner className="h-3.5 w-3.5" /> : <ShieldCheck className="h-3.5 w-3.5 text-vk-teal" />}
-                        {busy ? "Working" : "Verify SHA-256"}
+                        {busy ? (
+                          <Spinner className="h-4 w-4" />
+                        ) : (
+                          <ShieldCheck className="h-4 w-4 text-sb-brandText" />
+                        )}
+                        Verify SHA-256
                       </button>
                       <button
                         onClick={() => generateCode(activeDevice)}
-                        className="vk-btn-outline"
+                        className="sb-btn-secondary"
                       >
-                        <RotateCcw className="h-3.5 w-3.5" /> Recover
+                        <RotateCcw className="h-4 w-4" /> Recover
+                      </button>
+                      <button
+                        onClick={() => runCmd("restart")}
+                        disabled={busy || activeDevice.suspended}
+                        className="sb-btn-secondary"
+                        title="Restart the VaultKeep background service on this computer"
+                      >
+                        <Power className="h-4 w-4" /> Restart agent
+                      </button>
+                      <button
+                        onClick={() => setDeleteConfirmOpen(true)}
+                        className="sb-btn-secondary border-red-200 text-red-700 hover:border-red-300 hover:bg-red-50"
+                        title="Remove this device so you can reinstall cleanly"
+                      >
+                        <Trash2 className="h-4 w-4" /> Remove
                       </button>
                     </div>
                   </div>
 
-                  <form onSubmit={savePaths} className="mt-5 grid gap-3 sm:grid-cols-2">
-                    <div>
-                      <label className="mb-1 block text-xs text-vk-muted">Protected folder</label>
-                      <input
-                        type="text"
-                        value={folderInput}
-                        onChange={(e) => setFolderInput(e.target.value)}
-                        placeholder="C:\ClinicRecords"
-                        className="vk-input font-mono text-xs"
-                      />
+                  {!isOnline(activeDevice.seen) && !activeDevice.suspended && (
+                    <div className="mt-4 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-950">
+                      <strong className="font-semibold">Agent offline:</strong> Start the VaultKeep service on this machine (run <code className="font-mono font-semibold">vaultkeep start</code> as Administrator on Windows, or <code className="font-mono font-semibold">sudo vaultkeep start</code> on macOS/Linux), or click <strong>Remove</strong> to reinstall.
                     </div>
+                  )}
+
+                  <form onSubmit={savePaths} className="mt-5 grid gap-4 sm:grid-cols-2">
                     <div>
-                      <label className="mb-1 block text-xs text-vk-muted">
+                      <label htmlFor="folder-path" className="mb-1.5 block text-sm font-medium text-sb-fgLight">
+                        Protected folder
+                      </label>
+                      <div className="flex gap-2">
+                        <input
+                          id="folder-path"
+                          type="text"
+                          value={folderInput}
+                          onChange={(e) => setFolderInput(e.target.value)}
+                          placeholder="C:\ClinicRecords"
+                          className="sb-input font-mono text-sm"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => pickFolderNative("folder")}
+                          className="sb-btn-secondary shrink-0 px-3"
+                          title="Open local folder picker"
+                        >
+                          <FolderOpen className="h-4 w-4 text-sb-brandText" /> Browse
+                        </button>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label htmlFor="local-path" className="mb-1.5 block text-sm font-medium text-sb-fgLight">
                         Local backup drive (optional)
                       </label>
-                      <input
-                        type="text"
-                        value={localInput}
-                        onChange={(e) => setLocalInput(e.target.value)}
-                        placeholder="E:\VaultKeep"
-                        className="vk-input font-mono text-xs"
-                      />
+                      <div className="flex gap-2">
+                        <input
+                          id="local-path"
+                          type="text"
+                          value={localInput}
+                          onChange={(e) => setLocalInput(e.target.value)}
+                          placeholder="E:\VaultKeep"
+                          className="sb-input font-mono text-sm"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => pickFolderNative("local")}
+                          className="sb-btn-secondary shrink-0 px-3"
+                          title="Open local folder picker"
+                        >
+                          <FolderOpen className="h-4 w-4 text-sb-brandText" /> Browse
+                        </button>
+                      </div>
                     </div>
-                    <div className="sm:col-span-2 flex justify-end">
-                      <button type="submit" disabled={saving} className="vk-btn-outline">
+
+                    <div>
+                      <label htmlFor="interval-select" className="mb-1.5 block text-sm font-medium text-sb-fgLight">
+                        Automatic backup interval
+                      </label>
+                      <select
+                        id="interval-select"
+                        value={intervalInput}
+                        onChange={(e) => setIntervalInput(Number(e.target.value))}
+                        className="sb-input text-sm"
+                      >
+                        {INTERVAL_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="flex items-end justify-end">
+                      <button type="submit" disabled={saving} className="sb-btn-secondary w-full sm:w-auto">
                         {saving && <Spinner />}
-                        {saving ? "Saving" : "Save paths"}
+                        {saving ? "Saving" : "Save settings"}
                       </button>
                     </div>
                   </form>
                 </div>
 
-                {/* Snapshots & Verification History */}
-                <div className="overflow-hidden rounded-card border border-vk-border bg-white">
-                  <div className="border-b border-vk-border bg-vk-stone px-6 py-3.5 text-xs font-semibold text-vk-muted">
+                <div className="sb-card overflow-hidden">
+                  <div className="border-b border-sb-border bg-sb-bgAlt px-6 py-3.5 text-sm font-semibold text-sb-fgLight">
                     Backup &amp; Verification History
                   </div>
                   {deviceRuns.length === 0 ? (
-                    <div className="p-8 text-center text-xs text-vk-muted">
+                    <div className="p-8 text-center text-sm text-sb-fgMuted">
                       No snapshots yet. Click Back up now to create your first snapshot.
                     </div>
                   ) : (
                     <div className="overflow-x-auto">
-                      <table className="w-full text-left text-xs">
-                        <thead className="border-b border-vk-border text-vk-muted">
+                      <table className="w-full text-left text-sm">
+                        <thead className="border-b border-sb-border text-sb-fgMuted">
                           <tr>
-                            <th className="px-5 py-3 font-medium">Status</th>
-                            <th className="px-5 py-3 font-medium">Type</th>
-                            <th className="px-5 py-3 font-medium">Detail</th>
-                            <th className="px-5 py-3 font-medium">Time</th>
-                            <th className="px-5 py-3 text-right font-medium">Restore</th>
+                            <th className="px-5 py-3.5 font-medium">Status</th>
+                            <th className="px-5 py-3.5 font-medium">Type</th>
+                            <th className="px-5 py-3.5 font-medium">Detail</th>
+                            <th className="px-5 py-3.5 font-medium">Time</th>
+                            <th className="px-5 py-3.5 text-right font-medium">Restore</th>
                           </tr>
                         </thead>
-                        <tbody className="divide-y divide-vk-border">
+                        <tbody className="divide-y divide-sb-border">
                           {deviceRuns.map((r) => (
-                            <tr key={r.id}>
+                            <tr key={r.id} className="hover:bg-sb-bgAlt/80">
                               <td className="px-5 py-3.5">
                                 {r.ok ? (
-                                  <span className="inline-flex items-center gap-1 font-semibold text-vk-ok">
-                                    <CheckCircle2 className="h-3.5 w-3.5" /> Verified
+                                  <span className="inline-flex items-center gap-1.5 font-semibold text-sb-brandText">
+                                    <CheckCircle2 className="h-4 w-4" /> Verified
                                   </span>
                                 ) : (
-                                  <span className="inline-flex items-center gap-1 font-semibold text-vk-err">
-                                    <XCircle className="h-3.5 w-3.5" /> Failed
+                                  <span className="inline-flex items-center gap-1.5 font-semibold text-sb-err">
+                                    <XCircle className="h-4 w-4" /> Failed
                                   </span>
                                 )}
                               </td>
-                              <td className="px-5 py-3.5 capitalize font-medium">{r.kind}</td>
-                              <td className="px-5 py-3.5 text-vk-muted">{r.detail || r.snapshot}</td>
-                              <td className="px-5 py-3.5 text-vk-muted">
+                              <td className="px-5 py-3.5 font-medium capitalize text-sb-fg">{r.kind}</td>
+                              <td className="px-5 py-3.5 text-sb-fgLight">{r.detail || r.snapshot}</td>
+                              <td className="px-5 py-3.5 text-sb-fgMuted">
                                 {new Date(r.at).toLocaleTimeString()}
                               </td>
                               <td className="px-5 py-3.5 text-right">
                                 {r.kind === "backup" && r.ok && r.snapshot && (
-                                  <button
-                                    onClick={() => runCmd("restore", r.snapshot)}
-                                    disabled={busy || activeDevice.suspended}
-                                    className="vk-btn-lime py-1 px-3 text-xs"
-                                  >
-                                    Restore
-                                  </button>
+                                  <>
+                                    {r.snapshot.startsWith("vk-browser-") ? (
+                                      <button
+                                        onClick={() => {
+                                          quickRestore(r.snapshot);
+                                        }}
+                                        disabled={busy || activeDevice.suspended}
+                                        className="sb-btn-primary bg-green-600 hover:bg-green-700 border-green-600 px-3.5 py-1.5 text-sm"
+                                        title="Browser-based quick restore"
+                                      >
+                                        <Download className="h-4 w-4" /> Quick Restore
+                                      </button>
+                                    ) : (
+                                      <button
+                                        onClick={() => runCmd("restore", r.snapshot)}
+                                        disabled={busy || activeDevice.suspended}
+                                        className="sb-btn-primary px-3.5 py-1.5 text-sm"
+                                      >
+                                        Restore (Agent)
+                                      </button>
+                                    )}
+                                  </>
                                 )}
                               </td>
                             </tr>
@@ -491,13 +1238,289 @@ export default function ClientDashboardPage() {
                 </div>
               </>
             ) : (
-              <div className="rounded-card bg-vk-stone p-12 text-center text-sm text-vk-muted">
+              <div className="sb-card p-12 text-center text-base text-sb-fgMuted">
                 Enroll a computer to start protecting your records.
               </div>
             )}
           </div>
         </section>
       </main>
-    </div>
+
+      {/* Operation Response Modal */}
+      {actionModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="action-modal-title"
+        >
+          <div className="sb-card-elevated w-full max-w-lg p-6">
+            <div className="flex items-start justify-between gap-4 border-b border-sb-border pb-4">
+              <div className="flex items-center gap-3">
+                {actionModal.phase === "running" ? (
+                  <Spinner className="h-5 w-5 text-sb-brandText" />
+                ) : actionModal.phase === "offline" ? (
+                  <AlertTriangle className="h-5 w-5 text-sb-warn" />
+                ) : actionModal.ok ? (
+                  <CheckCircle2 className="h-5 w-5 text-sb-brandText" />
+                ) : (
+                  <XCircle className="h-5 w-5 text-sb-err" />
+                )}
+                <h3 id="action-modal-title" className="text-lg font-semibold text-sb-fg">
+                  {actionModal.title}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  stopPolling();
+                  setBusy(false);
+                  setActionModal(null);
+                }}
+                className="rounded-md p-1.5 text-sb-fgMuted hover:bg-sb-surface200 hover:text-sb-fg"
+                aria-label="Close modal"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-3 text-sm leading-relaxed text-sb-fgLight">
+              <p>{actionModal.detail}</p>
+
+              {(actionModal.snapshot || typeof actionModal.ms === "number") && (
+                <div className="grid grid-cols-2 gap-3 rounded-lg border border-sb-border bg-sb-bgAlt p-3.5 text-xs">
+                  {actionModal.snapshot && (
+                    <div>
+                      <div className="text-sb-fgMuted">Snapshot</div>
+                      <div className="mt-0.5 font-mono font-semibold text-sb-fg">
+                        {actionModal.snapshot}
+                      </div>
+                    </div>
+                  )}
+                  {typeof actionModal.ms === "number" && (
+                    <div>
+                      <div className="text-sb-fgMuted">Duration</div>
+                      <div className="mt-0.5 font-mono font-semibold text-sb-fg">
+                        {(actionModal.ms / 1000).toFixed(2)}s
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {actionModal.phase === "offline" && (
+                <div className="rounded-lg border border-sb-border bg-sb-bgAlt p-4 text-xs text-sb-fgLight">
+                  <div className="font-semibold text-sb-fg">Quick reconnect steps:</div>
+                  <ul className="mt-2 list-disc space-y-1 pl-4">
+                    <li>
+                      Windows: Open Command Prompt as Administrator and run <code className="font-mono font-semibold text-sb-fg">vaultkeep start</code> (or restart the PC).
+                    </li>
+                    <li>
+                      macOS / Linux: Run <code className="font-mono font-semibold text-sb-fg">sudo vaultkeep start</code> in Terminal.
+                    </li>
+                    <li>
+                      If the agent was uninstalled, click <strong>Remove</strong> and run a new install code.
+                    </li>
+                  </ul>
+                </div>
+              )}
+            </div>
+
+            <div className="mt-6 flex justify-end gap-2.5">
+              {actionModal.phase === "offline" && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActionModal(null);
+                    setDeleteConfirmOpen(true);
+                  }}
+                  className="sb-btn-secondary border-red-200 text-red-700 hover:bg-red-50"
+                >
+                  Remove &amp; Reinstall
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  stopPolling();
+                  setBusy(false);
+                  setActionModal(null);
+                }}
+                className="sb-btn-primary"
+              >
+                {actionModal.phase === "running" ? "Run in background" : "Done"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* GUI Folder Picker Modal */}
+      {browseOpen && activeDevice && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="browse-modal-title"
+        >
+          <div className="sb-card-elevated flex max-h-[85vh] w-full max-w-xl flex-col overflow-hidden">
+            <div className="flex items-center justify-between border-b border-sb-border px-6 py-4">
+              <div>
+                <h3 id="browse-modal-title" className="text-base font-semibold text-sb-fg">
+                  Select {browseTargetField === "folder" ? "Protected Folder" : "Local Backup Drive"} on {activeDevice.name}
+                </h3>
+                <p className="mt-0.5 font-mono text-xs text-sb-fgMuted">
+                  {browsePath || "Drives & root folders"}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBrowseOpen(false)}
+                className="rounded-md p-1.5 text-sb-fgMuted hover:bg-sb-surface200 hover:text-sb-fg"
+                aria-label="Close folder picker"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 border-b border-sb-border bg-sb-bgAlt px-6 py-2.5">
+              <button
+                type="button"
+                onClick={() => loadDirectory("")}
+                disabled={browseLoading}
+                className="sb-btn-secondary px-3 py-1 text-xs"
+              >
+                Drives / Root
+              </button>
+              {browsePath && (
+                <button
+                  type="button"
+                  onClick={() => loadDirectory(browseParent)}
+                  disabled={browseLoading}
+                  className="sb-btn-secondary px-3 py-1 text-xs"
+                >
+                  <ChevronUp className="h-3.5 w-3.5" /> Up
+                </button>
+              )}
+              {browseQuick && browseQuick !== browsePath && (
+                <button
+                  type="button"
+                  onClick={() => loadDirectory(browseQuick)}
+                  disabled={browseLoading}
+                  className="sb-btn-secondary px-3 py-1 text-xs"
+                >
+                  Users / Home
+                </button>
+              )}
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-4">
+              {browseLoading ? (
+                <div className="flex items-center justify-center gap-2 py-12 text-sm text-sb-fgMuted">
+                  <Spinner className="h-4 w-4" /> Loading folders from {activeDevice.name}...
+                </div>
+              ) : browseError ? (
+                <div className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-900">
+                  {browseError}
+                </div>
+              ) : browseDirs.length === 0 ? (
+                <div className="py-10 text-center text-sm text-sb-fgMuted">
+                  No subfolders inside this directory. You can still select this folder below.
+                </div>
+              ) : (
+                <div className="divide-y divide-sb-border rounded-lg border border-sb-border">
+                  {browseDirs.map((dirPath) => (
+                    <button
+                      key={dirPath}
+                      type="button"
+                      onClick={() => loadDirectory(dirPath)}
+                      className="flex w-full items-center gap-3 px-4 py-2.5 text-left text-sm text-sb-fg transition-colors hover:bg-sb-bgAlt"
+                    >
+                      <FolderOpen className="h-4 w-4 shrink-0 text-sb-brandText" />
+                      <span className="truncate font-mono">{dirPath}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-sb-border bg-sb-bgAlt px-6 py-4">
+              <div className="truncate font-mono text-xs text-sb-fgLight">
+                Selected: <strong className="text-sb-fg">{browsePath || "Open a folder above"}</strong>
+              </div>
+              <div className="flex gap-2">
+                <button type="button" onClick={() => setBrowseOpen(false)} className="sb-btn-secondary">
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={confirmBrowseSelection}
+                  disabled={!browsePath || browseLoading}
+                  className="sb-btn-primary"
+                >
+                  Use this folder
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delete / Reinstall Confirmation Modal */}
+      {deleteConfirmOpen && activeDevice && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-modal-title"
+        >
+          <div className="sb-card-elevated w-full max-w-md p-6">
+            <h3 id="delete-modal-title" className="text-lg font-semibold text-sb-fg">
+              Remove {activeDevice.name}?
+            </h3>
+            <p className="mt-2 text-sm leading-relaxed text-sb-fgLight">
+              This removes the device registration and history from your dashboard so you can install
+              a fresh agent. Encrypted snapshots already stored in your Backblaze B2 bucket are not deleted.
+            </p>
+            <div className="mt-6 flex justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => setDeleteConfirmOpen(false)}
+                className="sb-btn-secondary"
+                disabled={deleting}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleDeleteDevice}
+                disabled={deleting}
+                className="inline-flex items-center gap-2 rounded-md border border-red-300 bg-red-600 px-4 py-2 text-sm font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+              >
+                {deleting && <Spinner className="h-4 w-4" />}
+                {deleting ? "Removing" : "Remove device"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    {/* Hidden file inputs for native folder picker fallback */}
+    <input
+      ref={folderPickerRef}
+      type="file"
+      webkitdirectory="webkitdirectory"
+      multiple
+      style={{ display: "none" }}
+      onChange={(e) => handleWebkitDirectoryPick("folder", e)}
+    />
+    <input
+      ref={localPickerRef}
+      type="file"
+      webkitdirectory="webkitdirectory"
+      multiple
+      style={{ display: "none" }}
+      onChange={(e) => handleWebkitDirectoryPick("local", e)}
+    />
+  </div>
   );
 }

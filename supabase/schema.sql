@@ -1,5 +1,5 @@
 create table profiles(id uuid primary key references auth.users on delete cascade, org text, admin boolean not null default false, agreed_at timestamptz default now());
-create table devices(id uuid primary key default gen_random_uuid(), user_id uuid not null references profiles, name text, os text, folder text not null default '', local text not null default '', repo text not null default '', suspended boolean not null default false, seen timestamptz default now());
+create table devices(id uuid primary key default gen_random_uuid(), user_id uuid not null references profiles, name text, os text, folder text not null default '', local text not null default '', repo text not null default '', interval_hours integer not null default 24, suspended boolean not null default false, seen timestamptz default now());
 create table secrets(device_id uuid primary key references devices on delete cascade, token_hash text unique);
 create table codes(code text primary key, user_id uuid references profiles, source uuid references devices, expires timestamptz, used boolean not null default false);
 create table commands(id bigint generated always as identity primary key, device_id uuid references devices on delete cascade, kind text, snapshot text);

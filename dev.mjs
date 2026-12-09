@@ -41,28 +41,43 @@ async function apiIsReady(port) {
 }
 
 const preferredApiPort = Number(process.env.API_PORT || 3001);
-let apiPort = preferredApiPort;
-if (!(await apiIsReady(apiPort))) {
-  apiPort = await findPort(preferredApiPort);
-  services.push(spawn(npm, ['--prefix', 'server', 'run', 'dev'], {
-    cwd: root,
-    stdio: 'inherit',
-    env: { ...process.env, PORT: String(apiPort), PUBLIC_URL: `http://${host}:${apiPort}` },
-  }));
+if (await apiIsReady(preferredApiPort)) {
+  console.warn(`Warning: an older API process is already listening on :${preferredApiPort}. Starting the current server/server.js on the next free port.`);
 }
+const apiPort = await findPort(preferredApiPort);
+services.push(spawn(process.execPath, [path.join(root, 'server', 'server.js')], {
+  cwd: path.join(root, 'server'),
+  stdio: 'inherit',
+  env: { ...process.env, PORT: String(apiPort), PUBLIC_URL: `http://${host}:${apiPort}` },
+}));
 
 const webPort = await findPort(Number(process.env.WEB_PORT || 3000), new Set([apiPort]));
 console.log(`VaultKeep API: http://${host}:${apiPort}`);
 console.log(`VaultKeep web: http://${host}:${webPort}`);
-services.push(spawn(npm, ['--prefix', 'frontend', 'run', 'dev', '--', '--port', String(webPort)], {
-  cwd: root,
-  stdio: 'inherit',
-  env: {
-    ...process.env,
-    NEXT_PUBLIC_API_URL: `http://${host}:${apiPort}`,
-    NEXT_DIST_DIR: `.next-dev-${webPort}`,
-  },
-}));
+
+const nextBin = path.join(root, 'frontend', 'node_modules', 'next', 'dist', 'bin', 'next');
+if (existsSync(nextBin)) {
+  services.push(spawn(process.execPath, [nextBin, 'dev', '--port', String(webPort)], {
+    cwd: path.join(root, 'frontend'),
+    stdio: 'inherit',
+    env: {
+      ...process.env,
+      NEXT_PUBLIC_API_URL: `http://${host}:${apiPort}`,
+      NEXT_DIST_DIR: `.next-dev-${webPort}`,
+    },
+  }));
+} else {
+  services.push(spawn(npm, ['--prefix', 'frontend', 'run', 'dev', '--', '--port', String(webPort)], {
+    cwd: root,
+    stdio: 'inherit',
+    shell: process.platform === 'win32',
+    env: {
+      ...process.env,
+      NEXT_PUBLIC_API_URL: `http://${host}:${apiPort}`,
+      NEXT_DIST_DIR: `.next-dev-${webPort}`,
+    },
+  }));
+}
 
 let stopping = false;
 function stop(code = 0) {
