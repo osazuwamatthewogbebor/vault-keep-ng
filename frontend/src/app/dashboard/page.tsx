@@ -1586,20 +1586,6 @@ export default function ClientDashboardPage() {
                               <td className="px-5 py-3.5 font-medium capitalize text-sb-fg">{r.kind}</td>
                               <td className="max-w-sm break-words px-5 py-3.5 text-sb-fgLight">
                                 <div>{formatRunDetail(r)}</div>
-                                {r.kind === "backup" && r.snapshot && (
-                                  <div className="mt-1 flex min-w-0 items-center gap-1.5">
-                                    <span className="min-w-0 break-all font-mono text-xs text-sb-fgMuted">{r.snapshot}</span>
-                                    <button
-                                      type="button"
-                                      onClick={() => void copySnapshotId(r.snapshot)}
-                                      className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-sb-border bg-white text-sb-fgMuted hover:bg-sb-bgAlt hover:text-sb-fg"
-                                      aria-label="Copy snapshot ID from history"
-                                      title="Copy snapshot ID"
-                                    >
-                                      {snapshotCopied ? <Check className="h-3.5 w-3.5 text-sb-brandText" /> : <Copy className="h-3.5 w-3.5" />}
-                                    </button>
-                                  </div>
-                                )}
                               </td>
                               <td className="px-5 py-3.5 text-sb-fgMuted">
                                 {new Date(r.at).toLocaleTimeString()}
@@ -1835,6 +1821,12 @@ export default function ClientDashboardPage() {
 
             <div className="mt-4 space-y-3 text-sm leading-relaxed text-sb-fgLight">
               <p>{actionModal.detail}</p>
+
+              {actionModal.phase === "done" && actionModal.kind === "backup" && actionModal.snapshot && (
+                <p className="rounded-lg border border-sb-border bg-sb-bgAlt p-3 text-sm text-sb-fg">
+                  Copy this snapshot ID now. It will only be shown here once.
+                </p>
+              )}
 
               {(actionModal.snapshot || typeof actionModal.ms === "number") && (
                 <div className="grid grid-cols-1 gap-3 rounded-lg border border-sb-border bg-sb-bgAlt p-3.5 text-xs sm:grid-cols-2">

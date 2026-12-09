@@ -218,6 +218,7 @@ test("browser quick backup encrypts, stores, and restores a file", async ({ page
   await page.getByRole("button", { name: "Use passphrase" }).click();
   await expect(page.getByText("Quick Backup Completed")).toBeVisible({ timeout: 30_000 });
   await expect(page.getByText("1 file: notes.txt")).toBeVisible();
+  await expect(page.getByText("Copy this snapshot ID now. It will only be shown here once.")).toBeVisible();
   await page.getByRole("button", { name: "Copy snapshot ID" }).click();
   await expect(page.getByRole("button", { name: "Snapshot ID copied" })).toBeVisible();
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe((backupMetadata as BackupMetadata | null)?.snapshot);
@@ -232,8 +233,8 @@ test("browser quick backup encrypts, stores, and restores a file", async ({ page
   const agentBackupButton = page.getByRole("button", { name: /Back up now \(Agent\).*Coming soon/ });
   await expect(agentBackupButton).toBeDisabled();
   await expect(agentBackupButton).toContainText("Coming soon");
-  await page.getByRole("button", { name: "Copy snapshot ID from history" }).click();
-  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(savedMetadata.snapshot);
+  await expect(page.getByText(savedMetadata.snapshot, { exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Copy snapshot ID from history" })).toHaveCount(0);
 
   const quickRestoreButton = page.getByRole("button", { name: "Quick Restore", exact: true }).first();
   await quickRestoreButton.click();
