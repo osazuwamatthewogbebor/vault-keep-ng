@@ -832,65 +832,129 @@ export default function ClientDashboardPage() {
               </button>
             </div>
 
-            {/* Target OS + Architecture Picker */}
-            <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-b border-sb-border pb-4">
-              <div className="inline-flex rounded-lg border border-sb-border bg-sb-bgAlt p-1" role="tablist" aria-label="Target operating system">
+            {/* Install Method Tabs */}
+            <div className="mt-5 border-b border-sb-border">
+              <div className="inline-flex rounded-lg border border-sb-border bg-sb-bgAlt p-1" role="tablist" aria-label="Install method">
                 {(
                   [
-                    { id: "windows", label: "Windows" },
-                    { id: "darwin", label: "macOS" },
-                    { id: "linux", label: "Linux" },
+                    { id: "agent", label: "Agent Install" },
+                    { id: "browser", label: "Browser Backup" },
                   ] as const
                 ).map((item) => (
                   <button
                     key={item.id}
                     type="button"
                     role="tab"
-                    aria-selected={targetOs === item.id}
-                    onClick={() => setTargetOs(item.id)}
-                    className={`rounded-md px-4 py-1.5 text-sm font-semibold transition-colors ${
-                      targetOs === item.id
+                    aria-selected={enrollView === item.id}
+                    onClick={() => setEnrollView(item.id)}
+                    className={`rounded-md px-4 py-2 text-sm font-semibold transition-colors ${
+                      enrollView === item.id
                         ? "border border-sb-borderStrong bg-sb-surface100 text-sb-fg shadow-sm"
                         : "text-sb-fgMuted hover:text-sb-fg"
                     }`}
                   >
                     {item.label}
-                    {detectedPlatform?.os === item.id && (
-                      <span className="ml-1.5 inline-block h-1.5 w-1.5 rounded-full bg-sb-brand" />
-                    )}
                   </button>
                 ))}
               </div>
-
-              <div className="inline-flex items-center gap-2">
-                <span className="text-sm text-sb-fgMuted">Architecture:</span>
-                <div className="inline-flex rounded-lg border border-sb-border bg-sb-bgAlt p-1">
-                  {(
-                    [
-                      { id: "amd64", label: targetOs === "darwin" ? "Intel (amd64)" : "x64 (amd64)" },
-                      { id: "arm64", label: targetOs === "darwin" ? "Apple Silicon (arm64)" : "ARM64 (arm64)" },
-                    ] as const
-                  ).map((a) => (
-                    <button
-                      key={a.id}
-                      type="button"
-                      onClick={() => setTargetArch(a.id)}
-                      className={`rounded-md px-3 py-1 text-sm font-medium transition-colors ${
-                        targetArch === a.id
-                          ? "border border-sb-borderStrong bg-sb-surface100 text-sb-fg shadow-sm"
-                          : "text-sb-fgMuted hover:text-sb-fg"
-                      }`}
-                    >
-                      {a.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
             </div>
 
-            {availableBins && (!hasAgentBin || !hasResticBin) && (
-              <div className="mt-4 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950">
-                The installer package for {targetOs === "darwin" ? "macOS" : targetOs} ({targetArch}) is not currently available on the server. Try another target or contact your administrator.
+            {enrollView === "agent" && (
+              <>
+                {/* Target OS + Architecture Picker */}
+                <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-b border-sb-border pb-4">
+                  <div className="inline-flex rounded-lg border border-sb-border bg-sb-bgAlt p-1" role="tablist" aria-label="Target operating system">
+                    {(
+                      [
+                        { id: "windows", label: "Windows" },
+                        { id: "darwin", label: "macOS" },
+                        { id: "linux", label: "Linux" },
+                      ] as const
+                    ).map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={targetOs === item.id}
+                        onClick={() => setTargetOs(item.id)}
+                        className={`rounded-md px-4 py-1.5 text-sm font-semibold transition-colors ${
+                          targetOs === item.id
+                            ? "border border-sb-borderStrong bg-sb-surface100 text-sb-fg shadow-sm"
+                            : "text-sb-fgMuted hover:text-sb-fg"
+                        }`}
+                      >
+                        {item.label}
+                        {detectedPlatform?.os === item.id && (
+                          <span className="ml-1.5 inline-block h-1.5 w-1.5 rounded-full bg-sb-brand" />
+                        )}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="inline-flex items-center gap-2">
+                    <span className="text-sm text-sb-fgMuted">Architecture:</span>
+                    <div className="inline-flex rounded-lg border border-sb-border bg-sb-bgAlt p-1">
+                      {(
+                        [
+                          { id: "amd64", label: targetOs === "darwin" ? "Intel (amd64)" : "x64 (amd64)" },
+                          { id: "arm64", label: targetOs === "darwin" ? "Apple Silicon (arm64)" : "ARM64 (arm64)" },
+                        ] as const
+                      ).map((a) => (
+                        <button
+                          key={a.id}
+                          type="button"
+                          onClick={() => setTargetArch(a.id)}
+                          className={`rounded-md px-3 py-1 text-sm font-medium transition-colors ${
+                            targetArch === a.id
+                              ? "border border-sb-borderStrong bg-sb-surface100 text-sb-fg shadow-sm"
+                              : "text-sb-fgMuted hover:text-sb-fg"
+                          }`}
+                        >
+                          {a.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {availableBins && (!hasAgentBin || !hasResticBin) && (
+                  <div className="mt-4 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950">
+                    The installer package for {targetOs === "darwin" ? "macOS" : targetOs} ({targetArch}) is not currently available on the server. Try another target or contact your administrator.
+                  </div>
+                )}
+              </>
+            )}
+
+            {enrollView === "browser" && (
+              <div className="mt-5 sb-card bg-sb-bgAlt p-5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-base font-semibold text-sb-fg">
+                    Browser Backup (No Install)
+                  </div>
+                  <span className="font-mono text-xs text-sb-fgMuted">Works in any modern browser</span>
+                </div>
+                <p className="mt-1.5 text-sm leading-relaxed text-sb-fgLight">
+                  Encrypts and uploads files directly from this browser to your Backblaze B2 bucket.
+                  No agent, no installation, no background service needed.
+                </p>
+                <div className="mt-4 flex items-center gap-2">
+                  <button
+                    onClick={() => { if (activeDevice) quickBackup(); else flash(false, "Create a device first"); }}
+                    disabled={!activeDevice}
+                    className="sb-btn-primary bg-sb-brand/90 hover:bg-sb-brand border-sb-brand"
+                  >
+                    <Upload className="h-4 w-4" /> Quick Backup Now
+                  </button>
+                  <button
+                    onClick={() => {
+                      const snap = prompt("Enter snapshot ID to restore (e.g., vk-browser-1234567890):");
+                      if (snap) quickRestore(snap);
+                    }}
+                    className="sb-btn-primary bg-green-600 hover:bg-green-700 border-green-600"
+                  >
+                    <Download className="h-4 w-4" /> Quick Restore
+                  </button>
+                </div>
               </div>
             )}
 
