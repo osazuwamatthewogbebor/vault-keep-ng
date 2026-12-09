@@ -229,6 +229,9 @@ test("browser quick backup encrypts, stores, and restores a file", async ({ page
   expect(savedMetadata.key).toContain('"kdf":"PBKDF2-SHA-256"');
   expect(savedMetadata.key).not.toContain("encrypted browser backup test payload");
   await page.getByRole("button", { name: "Done" }).click();
+  const agentBackupButton = page.getByRole("button", { name: /Back up now \(Agent\).*Coming soon/ });
+  await expect(agentBackupButton).toBeDisabled();
+  await expect(agentBackupButton).toContainText("Coming soon");
   await page.getByRole("button", { name: "Copy snapshot ID from history" }).click();
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(savedMetadata.snapshot);
 

@@ -1403,17 +1403,15 @@ export default function ClientDashboardPage() {
 
                     <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
                       <button
-                        onClick={() => setActionModal({
-                          title: "Automated Agent Backup",
-                          phase: "offline",
-                          kind: "backup",
-                          detail: "Automated scheduled backups via the VaultKeep background agent are coming soon. For now, use \"Quick Backup (Browser)\" to manually encrypt & upload files directly from this browser - no agent installation required.",
-                        })}
-                        disabled={busy || activeDevice.suspended}
-                        className="sb-btn-primary w-full sm:w-auto"
+                        type="button"
+                        disabled
+                        title="Automated agent backups are coming soon. Use Quick Backup (Browser) in the meantime."
+                        className="inline-flex w-full cursor-not-allowed items-center gap-2 rounded-md border border-sb-border bg-sb-bgAlt px-4 py-2 text-sm font-semibold text-sb-fgMuted opacity-70 sm:w-auto"
                       >
-                        {busy ? <Spinner className="h-4 w-4" /> : <RefreshCw className="h-4 w-4" />}
-                        {busy ? "Working" : "Back up now (Agent)"}
+                        <RefreshCw className="h-4 w-4" /> Back up now (Agent)
+                        <span className="rounded-full border border-sb-border bg-white px-2 py-0.5 text-xs font-medium text-sb-fgMuted">
+                          Coming soon
+                        </span>
                       </button>
                       <button
                         onClick={quickBackup}
