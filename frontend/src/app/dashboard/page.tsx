@@ -64,6 +64,36 @@ interface Run {
   detail: string;
 }
 
+function formatRunDetail(run: Run) {
+  if (run.kind !== "backup" || !run.snapshot.startsWith("vk-browser-")) {
+    return run.detail || run.snapshot;
+  }
+
+  try {
+    const parsed: unknown = JSON.parse(run.detail);
+    if (typeof parsed !== "object" || parsed === null || !("files" in parsed) || !Array.isArray(parsed.files)) {
+      return "Browser backup";
+    }
+
+    const files = parsed.files;
+    const names = files
+      .map((file) => {
+        if (typeof file === "object" && file !== null && "name" in file && typeof file.name === "string") {
+          return file.name.trim();
+        }
+        return "";
+      })
+      .filter(Boolean);
+    const count = `${files.length} ${files.length === 1 ? "file" : "files"}`;
+    if (names.length === 0) return `${count} backed up`;
+    const summary = names.slice(0, 2).join(", ");
+    const remaining = files.length > 2 ? ` +${files.length - 2} more` : "";
+    return `${count}: ${summary}${remaining}`;
+  } catch {
+    return "Browser backup";
+  }
+}
+
 interface ActionModalState {
   title: string;
   phase: "running" | "done" | "offline" | "error";
@@ -198,6 +228,7 @@ export default function ClientDashboardPage() {
   const [passphrasePrompt, setPassphrasePrompt] = useState<PassphrasePromptState | null>(null);
   const [passphraseVisible, setPassphraseVisible] = useState(false);
   const [passphraseCopied, setPassphraseCopied] = useState(false);
+  const [snapshotCopied, setSnapshotCopied] = useState(false);
   const passphraseResolverRef = useRef<((value: string | null) => void) | null>(null);
   const [restoreSnapshotPrompt, setRestoreSnapshotPrompt] = useState<RestoreSnapshotPromptState | null>(null);
   const actionModalFocusRef = useRef<HTMLDivElement>(null);
@@ -650,6 +681,16 @@ export default function ClientDashboardPage() {
       setPassphrasePrompt((current) => current
         ? { ...current, error: "Clipboard access is unavailable. Reveal the passphrase and copy it manually." }
         : current);
+    }
+  }
+
+  async function copySnapshotId(snapshot: string) {
+    try {
+      await navigator.clipboard.writeText(snapshot);
+      setSnapshotCopied(true);
+      setTimeout(() => setSnapshotCopied(false), 2000);
+    } catch {
+      flash(false, "Could not copy the snapshot ID. Select and copy it manually.");
     }
   }
 
@@ -1300,7 +1341,7 @@ export default function ClientDashboardPage() {
 
         {/* Devices & Operations */}
         <section className="grid gap-6 lg:grid-cols-12">
-          <div className="space-y-2.5 lg:col-span-4">
+          <div className="min-w-0 space-y-2.5 lg:col-span-4">
             <div className="px-1 text-sm font-semibold uppercase tracking-wider text-sb-fgMuted">
               Devices
             </div>
@@ -1347,7 +1388,7 @@ export default function ClientDashboardPage() {
             )}
           </div>
 
-          <div className="space-y-6 lg:col-span-8">
+          <div className="min-w-0 space-y-6 lg:col-span-8">
             {activeDevice ? (
               <>
                 <div className="sb-card p-4 sm:p-6">
@@ -1545,7 +1586,23 @@ export default function ClientDashboardPage() {
                                 )}
                               </td>
                               <td className="px-5 py-3.5 font-medium capitalize text-sb-fg">{r.kind}</td>
-                              <td className="px-5 py-3.5 text-sb-fgLight">{r.detail || r.snapshot}</td>
+                              <td className="max-w-sm break-words px-5 py-3.5 text-sb-fgLight">
+                                <div>{formatRunDetail(r)}</div>
+                                {r.kind === "backup" && r.snapshot && (
+                                  <div className="mt-1 flex min-w-0 items-center gap-1.5">
+                                    <span className="min-w-0 break-all font-mono text-xs text-sb-fgMuted">{r.snapshot}</span>
+                                    <button
+                                      type="button"
+                                      onClick={() => void copySnapshotId(r.snapshot)}
+                                      className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-sb-border bg-white text-sb-fgMuted hover:bg-sb-bgAlt hover:text-sb-fg"
+                                      aria-label="Copy snapshot ID from history"
+                                      title="Copy snapshot ID"
+                                    >
+                                      {snapshotCopied ? <Check className="h-3.5 w-3.5 text-sb-brandText" /> : <Copy className="h-3.5 w-3.5" />}
+                                    </button>
+                                  </div>
+                                )}
+                              </td>
                               <td className="px-5 py-3.5 text-sb-fgMuted">
                                 {new Date(r.at).toLocaleTimeString()}
                               </td>
@@ -1658,10 +1715,21 @@ export default function ClientDashboardPage() {
 
             {passphrasePrompt.mode === "create" && (
               <>
-                <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
-                  <button type="button" onClick={generateSecurePassphrase} className="sb-btn-secondary w-full">
-                    <RefreshCw className="h-4 w-4" /> Generate secure passphrase
+                <div className="mt-3 rounded-lg border border-sb-brandBorder bg-sb-brandSurface p-3">
+                  <p className="text-sm font-semibold text-sb-fg">Need help choosing a passphrase?</p>
+                  <button
+                    type="button"
+                    onClick={generateSecurePassphrase}
+                    className="sb-btn-primary mt-2 w-full"
+                    title="Fill in a random 64-character secure passphrase"
+                  >
+                    <RefreshCw className="h-4 w-4" /> Suggest a secure passphrase
                   </button>
+                  <p className="mt-2 text-xs leading-relaxed text-sb-fgMuted">
+                    Creates a random 64-character hex passphrase (256 bits). Save it in a password manager; VaultKeep cannot recover it.
+                  </p>
+                </div>
+                <div className="mt-2">
                   <button
                     type="button"
                     onClick={() => void copyPassphrase()}
@@ -1672,9 +1740,6 @@ export default function ClientDashboardPage() {
                     {passphraseCopied ? "Copied" : "Copy passphrase"}
                   </button>
                 </div>
-                <p className="mt-2 text-xs leading-relaxed text-sb-fgMuted">
-                  Generated passphrases contain 256 random bits. Save yours in a password manager before continuing.
-                </p>
               </>
             )}
 
@@ -1774,12 +1839,21 @@ export default function ClientDashboardPage() {
               <p>{actionModal.detail}</p>
 
               {(actionModal.snapshot || typeof actionModal.ms === "number") && (
-                <div className="grid grid-cols-2 gap-3 rounded-lg border border-sb-border bg-sb-bgAlt p-3.5 text-xs">
+                <div className="grid grid-cols-1 gap-3 rounded-lg border border-sb-border bg-sb-bgAlt p-3.5 text-xs sm:grid-cols-2">
                   {actionModal.snapshot && (
-                    <div>
+                    <div className="min-w-0">
                       <div className="text-sb-fgMuted">Snapshot</div>
-                      <div className="mt-0.5 font-mono font-semibold text-sb-fg">
-                        {actionModal.snapshot}
+                      <div className="mt-0.5 flex min-w-0 items-center gap-1.5">
+                        <span className="min-w-0 break-all font-mono font-semibold text-sb-fg">{actionModal.snapshot}</span>
+                        <button
+                          type="button"
+                          onClick={() => void copySnapshotId(actionModal.snapshot!)}
+                          className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-sb-border bg-white text-sb-fgMuted hover:bg-sb-bgAlt hover:text-sb-fg"
+                          aria-label={snapshotCopied ? "Snapshot ID copied" : "Copy snapshot ID"}
+                          title="Copy snapshot ID"
+                        >
+                          {snapshotCopied ? <Check className="h-4 w-4 text-sb-brandText" /> : <Copy className="h-4 w-4" />}
+                        </button>
                       </div>
                     </div>
                   )}
