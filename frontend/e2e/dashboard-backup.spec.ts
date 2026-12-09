@@ -1,14 +1,16 @@
 import { expect, test } from "@playwright/test";
 
 const PASSPHRASE = "correct horse battery staple";
-const DEVICE_ID = "browser-device-e2e";
+const DEVICE_ID = "1e994a12-2d63-44c8-8d5e-4a79c3ef93bb";
 const USER_ID = "user-e2e";
+type BackupMetadata = { snapshot: string; key: string; files: Array<{ name: string; sha256: string; iv: number[] }> };
 
 test("browser quick backup encrypts, stores, and restores a file", async ({ page }) => {
   let deviceExists = false;
   let storedCiphertext: Buffer | null = null;
+  let uploadedObjectKey = "";
   let restoreObjectFetched = false;
-  let backupMetadata: { snapshot: string; key: string; files: Array<{ name: string; sha256: string; iv: number[] }> } | null = null;
+  let backupMetadata: BackupMetadata | null = null;
 
   await page.addInitScript(({ userId }) => {
     const expiresAt = Math.floor(Date.now() / 1000) + 3600;
@@ -79,7 +81,9 @@ test("browser quick backup encrypts, stores, and restores a file", async ({ page
   await page.route("http://127.0.0.1:3001/**", async (route) => {
     const request = route.request();
     const url = new URL(request.url());
-    const body = request.postDataJSON?.() ?? {};
+    const body = request.headers()["content-type"]?.includes("application/json")
+      ? request.postDataJSON?.() ?? {}
+      : {};
 
     if (url.pathname === "/api/code") {
       await route.fulfill({
@@ -122,12 +126,10 @@ test("browser quick backup encrypts, stores, and restores a file", async ({ page
       return;
     }
 
-    if (url.pathname === "/api/storage/presign") {
-      await route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify({ signedUrl: "https://storage.test/upload/browser-backup" }),
-      });
+    if (url.pathname === "/api/storage/upload") {
+      uploadedObjectKey = url.searchParams.get("key") || "";
+      storedCiphertext = request.postDataBuffer();
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true }) });
       return;
     }
 
@@ -150,33 +152,14 @@ test("browser quick backup encrypts, stores, and restores a file", async ({ page
       return;
     }
 
-    if (url.pathname === "/api/storage/presign-get") {
-      await route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify({ signedUrl: "https://storage.test/upload/browser-backup" }),
-      });
-      return;
-    }
-
-    throw new Error(`Unhandled API request: ${request.method()} ${request.url()}`);
-  });
-
-  await page.route("https://storage.test/**", async (route) => {
-    if (route.request().method() === "PUT") {
-      storedCiphertext = route.request().postDataBuffer();
-      await route.fulfill({ status: 200, body: "ok" });
-      return;
-    }
-
-    if (route.request().method() === "GET") {
+    if (url.pathname === "/api/storage/download") {
       if (!storedCiphertext) throw new Error("No encrypted object was uploaded");
       restoreObjectFetched = true;
       await route.fulfill({ status: 200, body: storedCiphertext });
       return;
     }
 
-    await route.fulfill({ status: 405, body: "method not allowed" });
+    throw new Error(`Unhandled API request: ${request.method()} ${request.url()}`);
   });
 
   await page.goto("/dashboard");
@@ -203,16 +186,18 @@ test("browser quick backup encrypts, stores, and restores a file", async ({ page
   await expect(page.getByText("Quick Backup Completed")).toBeVisible({ timeout: 30_000 });
 
   expect(storedCiphertext).not.toBeNull();
+  expect(uploadedObjectKey).toContain(`${DEVICE_ID}/`);
   expect(backupMetadata).not.toBeNull();
-  expect(backupMetadata?.key).toContain('"kdf":"PBKDF2-SHA-256"');
-  expect(backupMetadata?.key).not.toContain("encrypted browser backup test payload");
+  const savedMetadata = backupMetadata as unknown as BackupMetadata;
+  expect(savedMetadata.key).toContain('"kdf":"PBKDF2-SHA-256"');
+  expect(savedMetadata.key).not.toContain("encrypted browser backup test payload");
   await page.getByRole("button", { name: "Done" }).click();
 
   let promptCount = 0;
   page.on("dialog", async (dialog) => {
     expect(dialog.type()).toBe("prompt");
     promptCount += 1;
-    if (promptCount === 1) await dialog.accept(backupMetadata?.snapshot ?? "");
+    if (promptCount === 1) await dialog.accept(savedMetadata.snapshot);
     else await dialog.accept(PASSPHRASE);
   });
   await page.getByRole("button", { name: "Quick Restore", exact: true }).click();

@@ -3,6 +3,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -166,6 +167,39 @@ async function testCloudBucket() {
   };
 }
 
+function presignStorageObject(method, objectKey, expires = 3600) {
+  const raw = String(E.CLOUD_REPO || '').trim().replace(/\/+$/, '');
+  if (!raw.startsWith('s3:http')) {
+    throw new Error('Only S3-compatible cloud storage supported for direct upload');
+  }
+  const keyId = (E.AWS_ACCESS_KEY_ID || '').trim();
+  const secret = (E.AWS_SECRET_ACCESS_KEY || '').trim();
+  if (!keyId || !secret) throw new Error('Cloud storage credentials not configured on server');
+
+  const u = new URL(raw.slice(3));
+  const segs = u.pathname.split('/').filter(Boolean);
+  const bucket = segs[0] || '';
+  if (!bucket || !objectKey) throw new Error('Bucket and key required');
+
+  const region = resolveStorageRegion(raw) || 'us-east-1';
+  const amzDate = new Date().toISOString().replace(/[:-]|\.\d{3}/g, '');
+  const dateStamp = amzDate.slice(0, 8);
+  const canonicalUri = `/${bucket}/${encodeURIComponent(objectKey)}`;
+  const payloadHash = 'UNSIGNED-PAYLOAD';
+  const canonicalHeaders = `host:${u.host}\nx-amz-content-sha256:${payloadHash}\nx-amz-date:${amzDate}\n`;
+  const signedHeaders = 'host;x-amz-content-sha256;x-amz-date';
+  const canonicalRequest = `${method}\n${canonicalUri}\n\n${canonicalHeaders}\n${signedHeaders}\n${payloadHash}`;
+  const scope = `${dateStamp}/${region}/s3/aws4_request`;
+  const stringToSign = `AWS4-HMAC-SHA256\n${amzDate}\n${scope}\n${sha(canonicalRequest)}`;
+  const kDate = hmac(`AWS4${secret}`, dateStamp);
+  const kRegion = hmac(kDate, region);
+  const kService = hmac(kRegion, 's3');
+  const kSigning = hmac(kService, 'aws4_request');
+  const signature = crypto.createHmac('sha256', kSigning).update(stringToSign).digest('hex');
+  const signedUrl = `${u.origin}${canonicalUri}?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=${encodeURIComponent(keyId + '/' + scope)}&X-Amz-Date=${amzDate}&X-Amz-Expires=${expires}&X-Amz-SignedHeaders=${signedHeaders}&X-Amz-Signature=${signature}`;
+  return { signedUrl, bucket, key: objectKey, region, expires };
+}
+
 const cors = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'Authorization, Content-Type',
@@ -289,9 +323,74 @@ const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://localhost');
     const p = url.pathname;
-    const b = req.method === 'POST' ? await readBody(req) : {};
     const authHeader = req.headers.authorization || '';
     const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+
+    // Stream encrypted bytes through the API so browsers do not need cross-origin
+    // PUT permission on the user's S3/B2 bucket.
+    const storageUpload = p === '/api/storage/upload' && req.method === 'POST';
+    const storageDownload = p === '/api/storage/download' && req.method === 'GET';
+    if (storageUpload || storageDownload) {
+      if (!token) {
+        if (storageUpload) req.resume();
+        return send(res, 401, { error: 'Please sign in to continue.' });
+      }
+      const authRes = await fetch(`${SB}/auth/v1/user`, {
+        headers: { apikey: E.SUPABASE_ANON_KEY, Authorization: `Bearer ${token}` },
+      });
+      if (!authRes.ok) {
+        if (storageUpload) req.resume();
+        return send(res, 401, { error: 'Your session expired. Please sign in again.' });
+      }
+      const u = await authRes.json();
+      const deviceId = url.searchParams.get('device') || '';
+      const objectKey = url.searchParams.get('key') || '';
+      if (!isUuid(deviceId) || !objectKey.startsWith(`${deviceId}/`)) {
+        if (storageUpload) req.resume();
+        return send(res, 400, { error: 'Invalid device or object key.' });
+      }
+      const [d] = await db(`devices?id=eq.${q(deviceId)}`);
+      if (!d) {
+        if (storageUpload) req.resume();
+        return send(res, 404, { error: 'Device not found.' });
+      }
+      if (d.user_id !== u.id) {
+        if (storageUpload) req.resume();
+        return send(res, 403, { error: 'Forbidden' });
+      }
+      try {
+        const { signedUrl } = presignStorageObject(storageUpload ? 'PUT' : 'GET', objectKey);
+        const storageRes = storageUpload
+          ? await fetch(signedUrl, {
+              method: 'PUT',
+              headers: {
+                'Content-Type': String(url.searchParams.get('contentType') || 'application/octet-stream').slice(0, 255),
+                ...(req.headers['content-length'] ? { 'Content-Length': req.headers['content-length'] } : {}),
+              },
+              body: req,
+              duplex: 'half',
+            })
+          : await fetch(signedUrl);
+        if (!storageRes.ok) {
+          const storageError = (await storageRes.text()).slice(0, 300);
+          console.error(`Cloud ${storageUpload ? 'upload' : 'download'} failed (${storageRes.status}): ${storageError}`);
+          return send(res, 502, { error: `Cloud storage ${storageUpload ? 'upload' : 'download'} failed (HTTP ${storageRes.status}).` });
+        }
+        if (storageUpload) return send(res, 200, { ok: true });
+        res.writeHead(200, {
+          ...cors,
+          'Content-Type': 'application/octet-stream',
+          ...(storageRes.headers.get('content-length') ? { 'Content-Length': storageRes.headers.get('content-length') } : {}),
+        });
+        if (!storageRes.body) return res.end();
+        return Readable.fromWeb(storageRes.body).pipe(res);
+      } catch (err) {
+        console.error(`Cloud ${storageUpload ? 'upload' : 'download'} proxy failed:`, err);
+        return send(res, 502, { error: `Could not ${storageUpload ? 'upload' : 'download'} from cloud storage. Check the server connection and storage configuration.` });
+      }
+    }
+
+    const b = req.method === 'POST' ? await readBody(req) : {};
     const host = req.headers.host;
     const base = E.PUBLIC_URL || `http://${/^[\w.:-]+$/.test(host || '') ? host : 'localhost:3001'}`;
 
