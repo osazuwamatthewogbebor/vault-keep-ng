@@ -167,6 +167,19 @@ async function testCloudBucket() {
   };
 }
 
+const awsEncode = (value) =>
+  encodeURIComponent(String(value)).replace(/[!'()*]/g, (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`);
+
+function canonicalQueryString(parameters) {
+  return Object.entries(parameters)
+    .map(([key, value]) => [awsEncode(key), awsEncode(value)])
+    .sort(([leftKey, leftValue], [rightKey, rightValue]) =>
+      leftKey < rightKey ? -1 : leftKey > rightKey ? 1 : leftValue < rightValue ? -1 : leftValue > rightValue ? 1 : 0,
+    )
+    .map(([key, value]) => `${key}=${value}`)
+    .join('&');
+}
+
 function presignStorageObject(method, objectKey, expires = 3600) {
   const raw = String(E.CLOUD_REPO || '').trim().replace(/\/+$/, '');
   if (!raw.startsWith('s3:http')) {
@@ -180,23 +193,34 @@ function presignStorageObject(method, objectKey, expires = 3600) {
   const segs = u.pathname.split('/').filter(Boolean);
   const bucket = segs[0] || '';
   if (!bucket || !objectKey) throw new Error('Bucket and key required');
+  if (objectKey.split('/').some((segment) => segment === '.' || segment === '..')) {
+    throw new Error('Object keys cannot contain . or .. path segments');
+  }
 
   const region = resolveStorageRegion(raw) || 'us-east-1';
   const amzDate = new Date().toISOString().replace(/[:-]|\.\d{3}/g, '');
   const dateStamp = amzDate.slice(0, 8);
-  const canonicalUri = `/${bucket}/${encodeURIComponent(objectKey)}`;
-  const payloadHash = 'UNSIGNED-PAYLOAD';
-  const canonicalHeaders = `host:${u.host}\nx-amz-content-sha256:${payloadHash}\nx-amz-date:${amzDate}\n`;
-  const signedHeaders = 'host;x-amz-content-sha256;x-amz-date';
-  const canonicalRequest = `${method}\n${canonicalUri}\n\n${canonicalHeaders}\n${signedHeaders}\n${payloadHash}`;
+  const canonicalUri = `/${awsEncode(bucket)}/${objectKey.split('/').map(awsEncode).join('/')}`;
   const scope = `${dateStamp}/${region}/s3/aws4_request`;
+  const signedHeaders = 'host';
+  const payloadHash = 'UNSIGNED-PAYLOAD';
+  const query = {
+    'X-Amz-Algorithm': 'AWS4-HMAC-SHA256',
+    'X-Amz-Credential': `${keyId}/${scope}`,
+    'X-Amz-Date': amzDate,
+    'X-Amz-Expires': String(expires),
+    'X-Amz-SignedHeaders': signedHeaders,
+  };
+  const canonicalQuery = canonicalQueryString(query);
+  const canonicalHeaders = `host:${u.host}\n`;
+  const canonicalRequest = `${method}\n${canonicalUri}\n${canonicalQuery}\n${canonicalHeaders}\n${signedHeaders}\n${payloadHash}`;
   const stringToSign = `AWS4-HMAC-SHA256\n${amzDate}\n${scope}\n${sha(canonicalRequest)}`;
   const kDate = hmac(`AWS4${secret}`, dateStamp);
   const kRegion = hmac(kDate, region);
   const kService = hmac(kRegion, 's3');
   const kSigning = hmac(kService, 'aws4_request');
   const signature = crypto.createHmac('sha256', kSigning).update(stringToSign).digest('hex');
-  const signedUrl = `${u.origin}${canonicalUri}?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=${encodeURIComponent(keyId + '/' + scope)}&X-Amz-Date=${amzDate}&X-Amz-Expires=${expires}&X-Amz-SignedHeaders=${signedHeaders}&X-Amz-Signature=${signature}`;
+  const signedUrl = `${u.origin}${canonicalUri}?${canonicalQueryString({ ...query, 'X-Amz-Signature': signature })}`;
   return { signedUrl, bucket, key: objectKey, region, expires };
 }
 
@@ -374,7 +398,10 @@ const server = http.createServer(async (req, res) => {
         if (!storageRes.ok) {
           const storageError = (await storageRes.text()).slice(0, 300);
           console.error(`Cloud ${storageUpload ? 'upload' : 'download'} failed (${storageRes.status}): ${storageError}`);
-          return send(res, 502, { error: `Cloud storage ${storageUpload ? 'upload' : 'download'} failed (HTTP ${storageRes.status}).` });
+          const detail = storageError.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 180);
+          return send(res, 502, {
+            error: `Cloud storage ${storageUpload ? 'upload' : 'download'} failed (HTTP ${storageRes.status})${detail ? `: ${detail}` : '.'}`,
+          });
         }
         if (storageUpload) return send(res, 200, { ok: true });
         res.writeHead(200, {
@@ -555,88 +582,15 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, result);
     }
 
-    if (p === '/api/storage/presign') {
-      const raw = String(E.CLOUD_REPO || '').trim().replace(/\/+$/, '');
-      if (!raw.startsWith('s3:http')) {
-        return send(res, 400, { error: 'Only S3-compatible cloud storage supported for direct upload' });
-      }
-      const keyId = (E.AWS_ACCESS_KEY_ID || '').trim();
-      const secret = (E.AWS_SECRET_ACCESS_KEY || '').trim();
-      if (!keyId || !secret) {
-        return send(res, 400, { error: 'Cloud storage credentials not configured on server' });
-      }
-      const u = new URL(raw.slice(3));
-      const segs = u.pathname.split('/').filter(Boolean);
-      const bucket = segs[0] || '';
+    if (p === '/api/storage/presign' || p === '/api/storage/presign-get') {
+      const method = p.endsWith('presign-get') ? 'GET' : 'PUT';
       const objectKey = String(b.key || '').trim();
-      if (!bucket || !objectKey) {
-        return send(res, 400, { error: 'Bucket and key required' });
-      }
-      const contentType = String(b.contentType || 'application/octet-stream');
       const expires = Math.min(Math.max(Number(b.expires || 3600), 60), 86400);
-
-      const region = resolveStorageRegion(raw) || 'us-east-1';
-      const amzDate = new Date().toISOString().replace(/[:-]|\.\d{3}/g, '');
-      const dateStamp = amzDate.slice(0, 8);
-      const canonicalUri = `/${bucket}/${encodeURIComponent(objectKey)}`;
-      const canonicalQuery = '';
-      const payloadHash = 'UNSIGNED-PAYLOAD';
-      const canonicalHeaders = `host:${u.host}\nx-amz-content-sha256:${payloadHash}\nx-amz-date:${amzDate}\n`;
-      const signedHeaders = 'host;x-amz-content-sha256;x-amz-date';
-      const canonicalRequest = `PUT\n${canonicalUri}\n${canonicalQuery}\n${canonicalHeaders}\n${signedHeaders}\n${payloadHash}`;
-      const scope = `${dateStamp}/${region}/s3/aws4_request`;
-      const stringToSign = `AWS4-HMAC-SHA256\n${amzDate}\n${scope}\n${sha(canonicalRequest)}`;
-      const kDate = hmac(`AWS4${secret}`, dateStamp);
-      const kRegion = hmac(kDate, region);
-      const kService = hmac(kRegion, 's3');
-      const kSigning = hmac(kService, 'aws4_request');
-      const signature = crypto.createHmac('sha256', kSigning).update(stringToSign).digest('hex');
-      const authorization = `AWS4-HMAC-SHA256 Credential=${keyId}/${scope}, SignedHeaders=${signedHeaders}, Signature=${signature}`;
-
-      const signedUrl = `${u.origin}${canonicalUri}?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=${encodeURIComponent(keyId + '/' + scope)}&X-Amz-Date=${amzDate}&X-Amz-Expires=${expires}&X-Amz-SignedHeaders=${signedHeaders}&X-Amz-Signature=${signature}`;
-
-      return send(res, 200, { signedUrl, bucket, key: objectKey, region, expires });
-    }
-
-    if (p === '/api/storage/presign-get') {
-      const raw = String(E.CLOUD_REPO || '').trim().replace(/\/+$/, '');
-      if (!raw.startsWith('s3:http')) {
-        return send(res, 400, { error: 'Only S3-compatible cloud storage supported for direct download' });
+      try {
+        return send(res, 200, presignStorageObject(method, objectKey, expires));
+      } catch (err) {
+        return send(res, 400, { error: err instanceof Error ? err.message : 'Could not sign storage request.' });
       }
-      const keyId = (E.AWS_ACCESS_KEY_ID || '').trim();
-      const secret = (E.AWS_SECRET_ACCESS_KEY || '').trim();
-      if (!keyId || !secret) {
-        return send(res, 400, { error: 'Cloud storage credentials not configured on server' });
-      }
-      const u = new URL(raw.slice(3));
-      const segs = u.pathname.split('/').filter(Boolean);
-      const bucket = segs[0] || '';
-      const objectKey = String(b.key || '').trim();
-      if (!bucket || !objectKey) {
-        return send(res, 400, { error: 'Bucket and key required' });
-      }
-      const expires = Math.min(Math.max(Number(b.expires || 3600), 60), 86400);
-
-      const region = resolveStorageRegion(raw) || 'us-east-1';
-      const amzDate = new Date().toISOString().replace(/[:-]|\.\d{3}/g, '');
-      const dateStamp = amzDate.slice(0, 8);
-      const canonicalUri = `/${bucket}/${encodeURIComponent(objectKey)}`;
-      const canonicalQuery = '';
-      const payloadHash = 'UNSIGNED-PAYLOAD';
-      const canonicalHeaders = `host:${u.host}\nx-amz-content-sha256:${payloadHash}\nx-amz-date:${amzDate}\n`;
-      const signedHeaders = 'host;x-amz-content-sha256;x-amz-date';
-      const canonicalRequest = `GET\n${canonicalUri}\n${canonicalQuery}\n${canonicalHeaders}\n${signedHeaders}\n${payloadHash}`;
-      const scope = `${dateStamp}/${region}/s3/aws4_request`;
-      const stringToSign = `AWS4-HMAC-SHA256\n${amzDate}\n${scope}\n${sha(canonicalRequest)}`;
-      const kDate = hmac(`AWS4${secret}`, dateStamp);
-      const kRegion = hmac(kDate, region);
-      const kService = hmac(kRegion, 's3');
-      const kSigning = hmac(kService, 'aws4_request');
-      const signature = crypto.createHmac('sha256', kSigning).update(stringToSign).digest('hex');
-
-      const signedUrl = `${u.origin}${canonicalUri}?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=${encodeURIComponent(keyId + '/' + scope)}&X-Amz-Date=${amzDate}&X-Amz-Expires=${expires}&X-Amz-SignedHeaders=${signedHeaders}&X-Amz-Signature=${signature}`;
-
-      return send(res, 200, { signedUrl, bucket, key: objectKey, region, expires });
     }
 
     if (b.device !== undefined && b.device !== null && !isUuid(b.device)) {

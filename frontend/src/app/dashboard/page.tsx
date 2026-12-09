@@ -74,6 +74,18 @@ interface ActionModalState {
   detail: string;
 }
 
+interface PassphrasePromptState {
+  mode: "create" | "restore";
+  value: string;
+  error: string;
+  generated: boolean;
+}
+
+interface RestoreSnapshotPromptState {
+  value: string;
+  error: string;
+}
+
 const INTERVAL_OPTIONS = [
   { value: 1, label: "Every 1 hour" },
   { value: 6, label: "Every 6 hours" },
@@ -183,6 +195,14 @@ export default function ClientDashboardPage() {
   // Operation Response Modal
   const [actionModal, setActionModal] = useState<ActionModalState | null>(null);
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const [passphrasePrompt, setPassphrasePrompt] = useState<PassphrasePromptState | null>(null);
+  const [passphraseVisible, setPassphraseVisible] = useState(false);
+  const [passphraseCopied, setPassphraseCopied] = useState(false);
+  const passphraseResolverRef = useRef<((value: string | null) => void) | null>(null);
+  const [restoreSnapshotPrompt, setRestoreSnapshotPrompt] = useState<RestoreSnapshotPromptState | null>(null);
+  const actionModalFocusRef = useRef<HTMLDivElement>(null);
+  const dialogReturnFocusRef = useRef<HTMLElement | null>(null);
+  const nestedPromptOpen = Boolean(passphrasePrompt || restoreSnapshotPrompt);
 
   // GUI Folder Browser Modal
   const [browseOpen, setBrowseOpen] = useState(false);
@@ -220,6 +240,20 @@ export default function ClientDashboardPage() {
       if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
     };
   }, []);
+
+  useEffect(() => {
+    if (nestedPromptOpen) return;
+    const previouslyFocused = dialogReturnFocusRef.current;
+    if (!previouslyFocused) return;
+    dialogReturnFocusRef.current = null;
+    requestAnimationFrame(() => {
+      if (previouslyFocused.isConnected && !previouslyFocused.closest("[inert]")) {
+        previouslyFocused.focus();
+      } else {
+        actionModalFocusRef.current?.focus();
+      }
+    });
+  }, [nestedPromptOpen]);
 
   const loadAll = useCallback(async () => {
     const { data: userRes } = await supabase.auth.getUser();
@@ -579,17 +613,104 @@ export default function ClientDashboardPage() {
     }
   }
 
-  function requestPassphrase(mode: "create" | "restore") {
-    const message =
-      mode === "create"
-        ? `Create a passphrase for this browser backup. You will need it to restore the files. Use at least ${PASSPHRASE_MIN_LENGTH} characters.`
-        : "Enter the passphrase used when this browser backup was created.";
-    const passphrase = window.prompt(message);
-    if (passphrase === null) throw new Error("A passphrase is required to continue.");
-    if (passphrase.length < PASSPHRASE_MIN_LENGTH) {
-      throw new Error(`Use a passphrase with at least ${PASSPHRASE_MIN_LENGTH} characters.`);
+  function requestPassphrase(mode: "create" | "restore"): Promise<string | null> {
+    dialogReturnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setPassphraseVisible(false);
+    setPassphraseCopied(false);
+    setPassphrasePrompt({ mode, value: "", error: "", generated: false });
+    return new Promise((resolve) => {
+      passphraseResolverRef.current = resolve;
+    });
+  }
+
+  function finishPassphrasePrompt(value: string | null) {
+    const resolve = passphraseResolverRef.current;
+    passphraseResolverRef.current = null;
+    setPassphrasePrompt(null);
+    setPassphraseVisible(false);
+    if (resolve) resolve(value);
+  }
+
+  function generateSecurePassphrase() {
+    const bytes = crypto.getRandomValues(new Uint8Array(32));
+    const value = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+    setPassphrasePrompt((current) => current?.mode === "create"
+      ? { ...current, value, error: "", generated: true }
+      : current);
+    setPassphraseVisible(true);
+    setPassphraseCopied(false);
+  }
+
+  async function copyPassphrase() {
+    if (!passphrasePrompt?.value) return;
+    try {
+      await navigator.clipboard.writeText(passphrasePrompt.value);
+      setPassphraseCopied(true);
+    } catch {
+      setPassphrasePrompt((current) => current
+        ? { ...current, error: "Clipboard access is unavailable. Reveal the passphrase and copy it manually." }
+        : current);
     }
-    return passphrase;
+  }
+
+  function submitPassphrase() {
+    if (!passphrasePrompt) return;
+    if (passphrasePrompt.value.length < PASSPHRASE_MIN_LENGTH) {
+      setPassphrasePrompt({
+        ...passphrasePrompt,
+        error: `Use a passphrase with at least ${PASSPHRASE_MIN_LENGTH} characters.`,
+      });
+      return;
+    }
+    finishPassphrasePrompt(passphrasePrompt.value);
+  }
+
+  function openRestoreSnapshotPrompt() {
+    dialogReturnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setRestoreSnapshotPrompt({ value: "", error: "" });
+  }
+
+  function trapDialogFocus(event: React.KeyboardEvent<HTMLElement>, onEscape: () => void) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      onEscape();
+      return;
+    }
+    if (event.key !== "Tab") return;
+
+    const focusable = Array.from(
+      event.currentTarget.querySelectorAll<HTMLElement>(
+        'a[href]:not([hidden]), button:not([disabled]):not([hidden]), input:not([disabled]):not([hidden]), select:not([disabled]):not([hidden]), textarea:not([disabled]):not([hidden]), [tabindex]:not([tabindex="-1"]):not([hidden])',
+      ),
+    ).filter((element) => !element.closest("[inert]") && element.getAttribute("aria-hidden") !== "true");
+    if (focusable.length === 0) {
+      event.preventDefault();
+      event.currentTarget.focus();
+      return;
+    }
+
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    const active = document.activeElement;
+    if (event.shiftKey && (active === first || !event.currentTarget.contains(active))) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && (active === last || !event.currentTarget.contains(active))) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
+
+  function submitRestoreSnapshot() {
+    if (!restoreSnapshotPrompt?.value.trim()) {
+      setRestoreSnapshotPrompt((current) => current
+        ? { ...current, error: "Enter the snapshot ID to restore." }
+        : current);
+      return;
+    }
+    const snapshot = restoreSnapshotPrompt.value.trim();
+    setRestoreSnapshotPrompt(null);
+    void quickRestore(snapshot);
   }
 
   async function encryptFile(file: File, key: CryptoKey): Promise<{ ciphertext: ArrayBuffer; iv: Uint8Array; sha256: string }> {
@@ -631,7 +752,11 @@ export default function ClientDashboardPage() {
       try {
         // Generate encryption key
         const key = await generateKey();
-        const passphrase = requestPassphrase("create");
+        const passphrase = await requestPassphrase("create");
+        if (!passphrase) {
+          setActionModal(null);
+          return;
+        }
         const wrappedKey = await wrapKeyWithPassphrase(key, passphrase);
 
         // Store only the passphrase-wrapped key envelope in device metadata.
@@ -692,7 +817,11 @@ export default function ClientDashboardPage() {
         throw new Error("No files found in this snapshot");
       }
 
-      const passphrase = requestPassphrase("restore");
+      const passphrase = await requestPassphrase("restore");
+      if (!passphrase) {
+        setActionModal(null);
+        return;
+      }
       const cryptoKey = await unwrapKeyWithPassphrase(key, passphrase);
 
       setActionModal({
@@ -878,6 +1007,9 @@ export default function ClientDashboardPage() {
     ? availableBins.restic.includes(resticBinName) ||
       (targetOs === "windows" && targetArch === "arm64" && availableBins.restic.includes("restic-windows-amd64.exe"))
     : true;
+  const hasModalOpen = Boolean(
+    actionModal || passphrasePrompt || restoreSnapshotPrompt || browseOpen || deleteConfirmOpen || quickStartOpen,
+  );
 
   if (loading) {
     return <DashboardSkeleton />;
@@ -885,6 +1017,7 @@ export default function ClientDashboardPage() {
 
   return (
     <div className="min-h-screen bg-sb-bgAlt text-sb-fg">
+      <div aria-hidden={hasModalOpen ? true : undefined} inert={hasModalOpen ? true : undefined}>
       <Navbar
         orgName={profile?.org}
         isAdmin={profile?.admin}
@@ -892,12 +1025,12 @@ export default function ClientDashboardPage() {
         onProfileUpdated={(org) => setProfile((prev) => (prev ? { ...prev, org } : prev))}
       />
 
-      <main className="mx-auto max-w-6xl space-y-6 px-4 py-8 pb-16 sm:px-6">
+      <main className="mx-auto max-w-6xl space-y-6 px-3 py-5 pb-12 sm:px-6 sm:py-8 sm:pb-16">
         {notice && (
           <div
             role={notice.ok ? "status" : "alert"}
             aria-live={notice.ok ? "polite" : "assertive"}
-            className={`fixed bottom-4 right-4 z-50 flex max-w-md items-start gap-3 rounded-lg border px-4 py-3 text-sm font-medium shadow-lg ${
+            className={`fixed bottom-3 left-3 right-3 z-50 flex items-start gap-3 rounded-lg border px-4 py-3 text-sm font-medium shadow-lg sm:bottom-4 sm:left-auto sm:right-4 sm:max-w-md ${
               notice.ok
                 ? "border-sb-brandBorder bg-sb-brandSurface text-sb-brandText"
                 : "border-red-200 bg-red-50 text-red-900"
@@ -921,7 +1054,7 @@ export default function ClientDashboardPage() {
 
         {/* Top Summary Strip */}
         <section className="grid gap-4 md:grid-cols-3">
-          <div className="sb-card p-6">
+          <div className="sb-card p-4 sm:p-6">
             <div className="text-sm font-medium text-sb-fgMuted">Verified Restores</div>
             <div className="mt-2 text-3xl font-semibold tracking-tight text-sb-fg sm:text-4xl">
               {confidence === null ? "No checks" : `${confidence}%`}
@@ -933,7 +1066,7 @@ export default function ClientDashboardPage() {
             </div>
           </div>
 
-          <div className="sb-card p-6">
+          <div className="sb-card p-4 sm:p-6">
             <div className="flex items-center justify-between">
               <div className="text-sm font-medium text-sb-fgMuted">Protected Devices</div>
               <button
@@ -951,7 +1084,7 @@ export default function ClientDashboardPage() {
             </div>
           </div>
 
-          <div className="sb-card flex flex-col justify-between p-6">
+          <div className="sb-card flex flex-col justify-between p-4 sm:p-6">
             <div className="text-sm font-medium text-sb-fgMuted">New Endpoint</div>
             <button onClick={() => generateCode()} disabled={generatingCode} className="sb-btn-primary mt-3 w-full">
               {generatingCode ? <Spinner /> : <Plus className="h-4 w-4" />}
@@ -962,7 +1095,7 @@ export default function ClientDashboardPage() {
 
         {/* Enrollment Drawer */}
         {enrollData && (
-          <section className="sb-card-elevated p-6">
+          <section className="sb-card-elevated p-4 sm:p-6">
             <div className="flex flex-wrap items-center justify-between gap-4">
               <div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -986,7 +1119,7 @@ export default function ClientDashboardPage() {
 
             {/* Install Method Tabs */}
             <div className="mt-5 border-b border-sb-border">
-              <div className="inline-flex rounded-lg border border-sb-border bg-sb-bgAlt p-1" role="tablist" aria-label="Install method">
+              <div className="flex w-full rounded-lg border border-sb-border bg-sb-bgAlt p-1 sm:inline-flex sm:w-auto" role="tablist" aria-label="Install method">
                 {(
                   [
                     { id: "agent", label: "Agent Install" },
@@ -1002,7 +1135,7 @@ export default function ClientDashboardPage() {
                       setEnrollView(item.id);
                       if (item.id === "browser") void ensureBrowserDevice();
                     }}
-                    className={`rounded-md px-4 py-2 text-sm font-semibold transition-colors ${
+                    className={`flex-1 rounded-md px-2.5 py-2 text-xs font-semibold transition-colors sm:flex-none sm:px-4 sm:text-sm ${
                       enrollView === item.id
                         ? "border border-sb-borderStrong bg-sb-surface100 text-sb-fg shadow-sm"
                         : "text-sb-fgMuted hover:text-sb-fg"
@@ -1081,7 +1214,7 @@ export default function ClientDashboardPage() {
             )}
 
             {enrollView === "browser" && (
-              <div className="mt-5 sb-card bg-sb-bgAlt p-5">
+              <div className="mt-5 sb-card bg-sb-bgAlt p-4 sm:p-5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="text-base font-semibold text-sb-fg">
                     Browser Backup (No Install)
@@ -1092,20 +1225,17 @@ export default function ClientDashboardPage() {
                   Encrypts and uploads files directly from this browser to your Backblaze B2 bucket.
                   No agent, no installation, no background service needed.
                 </p>
-                <div className="mt-4 flex items-center gap-2">
+                <div className="mt-4 flex flex-col gap-2 sm:flex-row">
                   <button
                     onClick={() => void quickBackup()}
                     disabled={creatingBrowserDevice}
-                    className="sb-btn-primary bg-sb-brand/90 hover:bg-sb-brand border-sb-brand"
+                    className="sb-btn-primary w-full border-sb-brand bg-sb-brand/90 hover:bg-sb-brand sm:w-auto"
                   >
                     <Upload className="h-4 w-4" /> {creatingBrowserDevice ? "Preparing backup" : "Quick Backup Now"}
                   </button>
                   <button
-                    onClick={() => {
-                      const snap = prompt("Enter snapshot ID to restore (e.g., vk-browser-1234567890):");
-                      if (snap) quickRestore(snap);
-                    }}
-                    className="sb-btn-primary bg-green-600 hover:bg-green-700 border-green-600"
+                    onClick={openRestoreSnapshotPrompt}
+                    className="sb-btn-primary w-full border-green-600 bg-green-600 hover:bg-green-700 sm:w-auto"
                   >
                     <Download className="h-4 w-4" /> Quick Restore
                   </button>
@@ -1146,8 +1276,8 @@ export default function ClientDashboardPage() {
                   <p className="mt-1.5 text-sm leading-relaxed text-sb-fgLight">
                     Verifies OS &amp; CPU architecture automatically and installs the VaultKeep background service.
                   </p>
-                  <div className="mt-4 flex items-center gap-2">
-                    <code className="flex-1 overflow-x-auto rounded-md border border-sb-border bg-white px-3.5 py-2.5 font-mono text-sm text-sb-fg">
+                  <div className="mt-4 flex min-w-0 items-stretch gap-2">
+                    <code className="min-w-0 flex-1 overflow-x-auto rounded-md border border-sb-border bg-white px-3 py-2.5 font-mono text-xs text-sb-fg sm:px-3.5 sm:text-sm">
                       {unixCmd}
                     </code>
                     <button
@@ -1220,7 +1350,7 @@ export default function ClientDashboardPage() {
           <div className="space-y-6 lg:col-span-8">
             {activeDevice ? (
               <>
-                <div className="sb-card p-6">
+                <div className="sb-card p-4 sm:p-6">
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
                       <h2 className="text-xl font-semibold text-sb-fg">{activeDevice.name}</h2>
@@ -1230,7 +1360,7 @@ export default function ClientDashboardPage() {
                       </p>
                     </div>
 
-                    <div className="flex flex-wrap gap-2">
+                    <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
                       <button
                         onClick={() => setActionModal({
                           title: "Automated Agent Backup",
@@ -1239,7 +1369,7 @@ export default function ClientDashboardPage() {
                           detail: "Automated scheduled backups via the VaultKeep background agent are coming soon. For now, use \"Quick Backup (Browser)\" to manually encrypt & upload files directly from this browser - no agent installation required.",
                         })}
                         disabled={busy || activeDevice.suspended}
-                        className="sb-btn-primary"
+                        className="sb-btn-primary w-full sm:w-auto"
                       >
                         {busy ? <Spinner className="h-4 w-4" /> : <RefreshCw className="h-4 w-4" />}
                         {busy ? "Working" : "Back up now (Agent)"}
@@ -1247,19 +1377,16 @@ export default function ClientDashboardPage() {
                       <button
                         onClick={quickBackup}
                         disabled={busy || activeDevice.suspended}
-                        className="sb-btn-primary bg-sb-brand/90 hover:bg-sb-brand border-sb-brand"
+                        className="sb-btn-primary w-full border-sb-brand bg-sb-brand/90 hover:bg-sb-brand sm:w-auto"
                         title="Encrypt & upload files directly from browser (no agent needed)"
                       >
                         {busy ? <Spinner className="h-4 w-4" /> : <Upload className="h-4 w-4" />}
                         {busy ? "Working" : "Quick Backup (Browser)"}
                       </button>
                       <button
-                        onClick={() => {
-                          const snap = prompt("Enter snapshot ID to restore (e.g., vk-browser-1234567890):");
-                          if (snap) quickRestore(snap);
-                        }}
+                        onClick={openRestoreSnapshotPrompt}
                         disabled={busy || activeDevice.suspended}
-                        className="sb-btn-primary bg-green-600 hover:bg-green-700 border-green-600"
+                        className="sb-btn-primary w-full border-green-600 bg-green-600 hover:bg-green-700 sm:w-auto"
                         title="Download & decrypt files from a browser backup snapshot"
                       >
                         {busy ? <Spinner className="h-4 w-4" /> : <Download className="h-4 w-4" />}
@@ -1464,18 +1591,158 @@ export default function ClientDashboardPage() {
           </div>
         </section>
       </main>
+      </div>
+
+      {passphrasePrompt && (
+        <div className="fixed inset-0 z-[70] flex items-end justify-center bg-black/50 p-2 backdrop-blur-sm sm:items-center sm:p-4">
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="passphrase-dialog-title"
+            onKeyDown={(event) => trapDialogFocus(event, () => finishPassphrasePrompt(null))}
+            className="sb-card-elevated max-h-[calc(100dvh-1rem)] w-full max-w-md overflow-y-auto p-4 sm:max-h-[calc(100dvh-2rem)] sm:p-6"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 id="passphrase-dialog-title" className="text-lg font-semibold text-sb-fg">
+                  {passphrasePrompt.mode === "create" ? "Create backup passphrase" : "Enter restore passphrase"}
+                </h2>
+                <p className="mt-1 text-sm leading-relaxed text-sb-fgLight">
+                  {passphrasePrompt.mode === "create"
+                    ? "This passphrase protects your encryption key. VaultKeep cannot recover it for you."
+                    : "Enter the exact passphrase used when this snapshot was created."}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => finishPassphrasePrompt(null)}
+                className="shrink-0 rounded-md p-1.5 text-sb-fgMuted hover:bg-sb-surface200 hover:text-sb-fg"
+                aria-label="Cancel passphrase entry"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <label htmlFor="backup-passphrase" className="mt-5 block text-sm font-medium text-sb-fg">
+              Passphrase
+            </label>
+            <div className="mt-1.5 flex min-w-0 gap-2">
+              <input
+                id="backup-passphrase"
+                type={passphraseVisible ? "text" : "password"}
+                value={passphrasePrompt.value}
+                onChange={(event) => {
+                  setPassphraseCopied(false);
+                  setPassphrasePrompt((current) => current
+                    ? { ...current, value: event.target.value, error: "" }
+                    : current);
+                }}
+                onKeyDown={(event) => event.key === "Enter" && submitPassphrase()}
+                autoComplete={passphrasePrompt.mode === "create" ? "new-password" : "current-password"}
+                autoFocus
+                className="sb-input min-w-0 flex-1 font-mono text-sm"
+              />
+              <button
+                type="button"
+                onClick={() => setPassphraseVisible((visible) => !visible)}
+                className="sb-btn-secondary shrink-0 px-3"
+                aria-label={passphraseVisible ? "Hide passphrase" : "Show passphrase"}
+              >
+                {passphraseVisible ? "Hide" : "Show"}
+              </button>
+            </div>
+
+            {passphrasePrompt.error && (
+              <p role="alert" className="mt-2 text-sm text-red-700">{passphrasePrompt.error}</p>
+            )}
+
+            {passphrasePrompt.mode === "create" && (
+              <>
+                <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <button type="button" onClick={generateSecurePassphrase} className="sb-btn-secondary w-full">
+                    <RefreshCw className="h-4 w-4" /> Generate secure passphrase
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void copyPassphrase()}
+                    disabled={!passphrasePrompt.value}
+                    className="sb-btn-secondary w-full"
+                  >
+                    {passphraseCopied ? <Check className="h-4 w-4 text-sb-brandText" /> : <Copy className="h-4 w-4" />}
+                    {passphraseCopied ? "Copied" : "Copy passphrase"}
+                  </button>
+                </div>
+                <p className="mt-2 text-xs leading-relaxed text-sb-fgMuted">
+                  Generated passphrases contain 256 random bits. Save yours in a password manager before continuing.
+                </p>
+              </>
+            )}
+
+            <div className="mt-6 grid grid-cols-1 gap-2 sm:flex sm:justify-end">
+              <button type="button" onClick={() => finishPassphrasePrompt(null)} className="sb-btn-secondary w-full sm:w-auto">
+                Cancel
+              </button>
+              <button type="button" onClick={submitPassphrase} className="sb-btn-primary w-full sm:w-auto">
+                {passphrasePrompt.mode === "create" ? "Use passphrase" : "Unlock backup"}
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {restoreSnapshotPrompt && (
+        <div className="fixed inset-0 z-[60] flex items-end justify-center bg-black/50 p-2 backdrop-blur-sm sm:items-center sm:p-4">
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="restore-snapshot-title"
+            onKeyDown={(event) => trapDialogFocus(event, () => setRestoreSnapshotPrompt(null))}
+            className="sb-card-elevated max-h-[calc(100dvh-1rem)] w-full max-w-md overflow-y-auto p-4 sm:max-h-[calc(100dvh-2rem)] sm:p-6"
+          >
+            <h2 id="restore-snapshot-title" className="text-lg font-semibold text-sb-fg">Quick Restore</h2>
+            <p className="mt-1 text-sm text-sb-fgLight">Enter the snapshot ID you want to restore.</p>
+            <label htmlFor="restore-snapshot-id" className="mt-4 block text-sm font-medium text-sb-fg">Snapshot ID</label>
+            <input
+              id="restore-snapshot-id"
+              type="text"
+              value={restoreSnapshotPrompt.value}
+              onChange={(event) => setRestoreSnapshotPrompt((current) => current
+                ? { ...current, value: event.target.value, error: "" }
+                : current)}
+              onKeyDown={(event) => event.key === "Enter" && submitRestoreSnapshot()}
+              placeholder="vk-browser-…"
+              autoComplete="off"
+              autoFocus
+              className="sb-input mt-1.5 font-mono text-sm"
+            />
+            {restoreSnapshotPrompt.error && (
+              <p role="alert" className="mt-2 text-sm text-red-700">{restoreSnapshotPrompt.error}</p>
+            )}
+            <div className="mt-6 grid grid-cols-1 gap-2 sm:flex sm:justify-end">
+              <button type="button" onClick={() => setRestoreSnapshotPrompt(null)} className="sb-btn-secondary w-full sm:w-auto">
+                Cancel
+              </button>
+              <button type="button" onClick={submitRestoreSnapshot} className="sb-btn-primary w-full sm:w-auto">
+                Continue
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
 
       {/* Operation Response Modal */}
       {actionModal && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 p-2 backdrop-blur-xs sm:items-center sm:p-4"
           role="dialog"
-          aria-modal="true"
+          aria-modal={nestedPromptOpen ? undefined : true}
+          aria-hidden={nestedPromptOpen ? true : undefined}
+          inert={nestedPromptOpen ? true : undefined}
           aria-labelledby="action-modal-title"
         >
-          <div className="sb-card-elevated w-full max-w-lg p-6">
-            <div className="flex items-start justify-between gap-4 border-b border-sb-border pb-4">
-              <div className="flex items-center gap-3">
+          <div ref={actionModalFocusRef} tabIndex={-1} className="sb-card-elevated max-h-[calc(100dvh-1rem)] w-full max-w-lg overflow-y-auto p-4 sm:max-h-[calc(100dvh-2rem)] sm:p-6">
+            <div className="flex items-start justify-between gap-3 border-b border-sb-border pb-4">
+              <div className="flex min-w-0 items-start gap-3">
                 {actionModal.phase === "running" ? (
                   <Spinner className="h-5 w-5 text-sb-brandText" />
                 ) : actionModal.phase === "offline" ? (
@@ -1485,7 +1752,7 @@ export default function ClientDashboardPage() {
                 ) : (
                   <XCircle className="h-5 w-5 text-sb-err" />
                 )}
-                <h3 id="action-modal-title" className="text-lg font-semibold text-sb-fg">
+                <h3 id="action-modal-title" className="min-w-0 break-words text-lg font-semibold text-sb-fg">
                   {actionModal.title}
                 </h3>
               </div>
@@ -1545,7 +1812,7 @@ export default function ClientDashboardPage() {
               )}
             </div>
 
-            <div className="mt-6 flex justify-end gap-2.5">
+            <div className="mt-6 grid grid-cols-1 gap-2 sm:flex sm:justify-end">
               {actionModal.phase === "offline" && (
                 <button
                   type="button"
@@ -1582,13 +1849,13 @@ export default function ClientDashboardPage() {
           aria-modal="true"
           aria-labelledby="browse-modal-title"
         >
-          <div className="sb-card-elevated flex max-h-[85vh] w-full max-w-xl flex-col overflow-hidden">
-            <div className="flex items-center justify-between border-b border-sb-border px-6 py-4">
-              <div>
-                <h3 id="browse-modal-title" className="text-base font-semibold text-sb-fg">
+          <div className="sb-card-elevated flex max-h-[calc(100dvh-1rem)] w-full max-w-xl flex-col overflow-hidden sm:max-h-[85vh]">
+            <div className="flex items-center justify-between gap-3 border-b border-sb-border px-4 py-3 sm:px-6 sm:py-4">
+              <div className="min-w-0">
+                <h3 id="browse-modal-title" className="break-words text-base font-semibold text-sb-fg">
                   Select {browseTargetField === "folder" ? "Protected Folder" : "Local Backup Drive"} on {activeDevice.name}
                 </h3>
-                <p className="mt-0.5 font-mono text-xs text-sb-fgMuted">
+                <p className="mt-0.5 break-all font-mono text-xs text-sb-fgMuted">
                   {browsePath || "Drives & root folders"}
                 </p>
               </div>
@@ -1602,7 +1869,7 @@ export default function ClientDashboardPage() {
               </button>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 border-b border-sb-border bg-sb-bgAlt px-6 py-2.5">
+            <div className="flex flex-wrap items-center gap-2 border-b border-sb-border bg-sb-bgAlt px-4 py-2.5 sm:px-6">
               <button
                 type="button"
                 onClick={() => loadDirectory("")}
@@ -1633,7 +1900,7 @@ export default function ClientDashboardPage() {
               )}
             </div>
 
-            <div className="flex-1 overflow-y-auto p-4">
+            <div className="flex-1 overflow-y-auto p-3 sm:p-4">
               {browseLoading ? (
                 <div className="flex items-center justify-center gap-2 py-12 text-sm text-sb-fgMuted">
                   <Spinner className="h-4 w-4" /> Loading folders from {activeDevice.name}...
@@ -1663,19 +1930,19 @@ export default function ClientDashboardPage() {
               )}
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-sb-border bg-sb-bgAlt px-6 py-4">
-              <div className="truncate font-mono text-xs text-sb-fgLight">
+            <div className="flex flex-col gap-3 border-t border-sb-border bg-sb-bgAlt px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-6 sm:py-4">
+              <div className="break-all font-mono text-xs text-sb-fgLight">
                 Selected: <strong className="text-sb-fg">{browsePath || "Open a folder above"}</strong>
               </div>
-              <div className="flex gap-2">
-                <button type="button" onClick={() => setBrowseOpen(false)} className="sb-btn-secondary">
+              <div className="grid grid-cols-1 gap-2 sm:flex">
+                <button type="button" onClick={() => setBrowseOpen(false)} className="sb-btn-secondary w-full sm:w-auto">
                   Cancel
                 </button>
                 <button
                   type="button"
                   onClick={confirmBrowseSelection}
                   disabled={!browsePath || browseLoading}
-                  className="sb-btn-primary"
+                  className="sb-btn-primary w-full sm:w-auto"
                 >
                   Use this folder
                 </button>
@@ -1688,12 +1955,12 @@ export default function ClientDashboardPage() {
       {/* Delete / Reinstall Confirmation Modal */}
       {deleteConfirmOpen && activeDevice && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-2 backdrop-blur-xs sm:p-4"
           role="dialog"
           aria-modal="true"
           aria-labelledby="delete-modal-title"
         >
-          <div className="sb-card-elevated w-full max-w-md p-6">
+          <div className="sb-card-elevated max-h-[calc(100dvh-1rem)] w-full max-w-md overflow-y-auto p-4 sm:max-h-[calc(100dvh-2rem)] sm:p-6">
             <h3 id="delete-modal-title" className="text-lg font-semibold text-sb-fg">
               Remove {activeDevice.name}?
             </h3>
@@ -1701,11 +1968,11 @@ export default function ClientDashboardPage() {
               This removes the device registration and history from your dashboard so you can install
               a fresh agent. Encrypted snapshots already stored in your Backblaze B2 bucket are not deleted.
             </p>
-            <div className="mt-6 flex justify-end gap-2.5">
+            <div className="mt-6 grid grid-cols-1 gap-2 sm:flex sm:justify-end">
               <button
                 type="button"
                 onClick={() => setDeleteConfirmOpen(false)}
-                className="sb-btn-secondary"
+                className="sb-btn-secondary w-full sm:w-auto"
                 disabled={deleting}
               >
                 Cancel
@@ -1714,7 +1981,7 @@ export default function ClientDashboardPage() {
                 type="button"
                 onClick={handleDeleteDevice}
                 disabled={deleting}
-                className="inline-flex items-center gap-2 rounded-md border border-red-300 bg-red-600 px-4 py-2 text-sm font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+                className="inline-flex w-full items-center justify-center gap-2 rounded-md border border-red-300 bg-red-600 px-4 py-2 text-sm font-semibold text-white hover:bg-red-700 disabled:opacity-50 sm:w-auto"
               >
                 {deleting && <Spinner className="h-4 w-4" />}
                 {deleting ? "Removing" : "Remove device"}
@@ -1726,12 +1993,12 @@ export default function ClientDashboardPage() {
       {/* Quick Start Modal */}
       {quickStartOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-2 backdrop-blur-xs sm:p-4"
           role="dialog"
           aria-modal="true"
           aria-labelledby="quickstart-modal-title"
         >
-          <div className="sb-card-elevated w-full max-w-md p-6">
+          <div className="sb-card-elevated max-h-[calc(100dvh-1rem)] w-full max-w-md overflow-y-auto p-4 sm:max-h-[calc(100dvh-2rem)] sm:p-6">
             <h3 id="quickstart-modal-title" className="text-lg font-semibold text-sb-fg">
               Quick Start (Browser Backup)
             </h3>
@@ -1748,11 +2015,11 @@ export default function ClientDashboardPage() {
               autoFocus
               onKeyDown={(e) => e.key === "Enter" && quickStartName.trim() && confirmQuickStart(quickStartName.trim())}
             />
-            <div className="mt-6 flex justify-end gap-2.5">
+            <div className="mt-6 grid grid-cols-1 gap-2 sm:flex sm:justify-end">
               <button
                 type="button"
                 onClick={() => { setQuickStartOpen(false); setQuickStartName(""); }}
-                className="sb-btn-secondary"
+                className="sb-btn-secondary w-full sm:w-auto"
                 disabled={generatingCode}
               >
                 Cancel
@@ -1761,7 +2028,7 @@ export default function ClientDashboardPage() {
                 type="button"
                 onClick={() => { if (quickStartName.trim()) confirmQuickStart(quickStartName.trim()); }}
                 disabled={generatingCode || !quickStartName.trim()}
-                className="sb-btn-primary"
+                className="sb-btn-primary w-full sm:w-auto"
               >
                 {generatingCode && <Spinner className="h-4 w-4" />}
                 {generatingCode ? "Creating" : "Create Device"}
