@@ -95,6 +95,8 @@ export default function ClientDashboardPage() {
   const [intervalInput, setIntervalInput] = useState<number>(24);
   const [saving, setSaving] = useState(false);
   const [generatingCode, setGeneratingCode] = useState(false);
+  const [quickStartOpen, setQuickStartOpen] = useState(false);
+  const [quickStartName, setQuickStartName] = useState("");
 
   const folderPickerRef = useRef<HTMLInputElement>(null);
   const localPickerRef = useRef<HTMLInputElement>(null);
@@ -321,19 +323,23 @@ export default function ClientDashboardPage() {
   }
 
   async function selfEnrollDevice() {
+    setQuickStartOpen(true);
+  }
+
+  async function confirmQuickStart(deviceName: string) {
+    setQuickStartOpen(false);
     setGeneratingCode(true);
     try {
-      const name = prompt("Device name (e.g., My Laptop, Office PC):");
-      if (!name) return;
-      const res = await apiCall("/api/device/create", { name });
-      setEnrollData({
-        code: "SELF-ENROLLED",
-        base: API_URL,
-        isRecovery: false,
-        deviceName: name,
-      });
-      flash(true, `Device "${name}" created. You can now use Quick Backup.`);
+      const res = await apiCall("/api/device/create", { name: deviceName });
+      if (!res.device?.id) throw new Error("No device returned from server");
+      // Wait a moment for DB consistency, then load
+      await new Promise(r => setTimeout(r, 500));
       await loadAll();
+      // Auto-select the new device
+      setSelectedId(res.device.id);
+      setFolderInput("");
+      setLocalInput("");
+      flash(true, `Device "${deviceName}" ready. Use Quick Backup below.`);
     } catch (e: unknown) {
       flash(false, e instanceof Error ? e.message : "Failed to create device");
     } finally {
@@ -1504,7 +1510,54 @@ export default function ClientDashboardPage() {
           </div>
         </div>
       )}
-    {/* Hidden file inputs for native folder picker fallback */}
+      {/* Quick Start Modal */}
+      {quickStartOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="quickstart-modal-title"
+        >
+          <div className="sb-card-elevated w-full max-w-md p-6">
+            <h3 id="quickstart-modal-title" className="text-lg font-semibold text-sb-fg">
+              Quick Start (Browser Backup)
+            </h3>
+            <p className="mt-2 text-sm leading-relaxed text-sb-fgLight">
+              Create a device to start encrypting and uploading files directly from this browser.
+              No agent installation required.
+            </p>
+            <input
+              type="text"
+              value={quickStartName}
+              onChange={(e) => setQuickStartName(e.target.value)}
+              placeholder="Device name (e.g., My Laptop, Office PC)"
+              className="sb-input mt-4"
+              autoFocus
+              onKeyDown={(e) => e.key === "Enter" && quickStartName.trim() && confirmQuickStart(quickStartName.trim())}
+            />
+            <div className="mt-6 flex justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => { setQuickStartOpen(false); setQuickStartName(""); }}
+                className="sb-btn-secondary"
+                disabled={generatingCode}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => { if (quickStartName.trim()) confirmQuickStart(quickStartName.trim()); }}
+                disabled={generatingCode || !quickStartName.trim()}
+                className="sb-btn-primary"
+              >
+                {generatingCode && <Spinner className="h-4 w-4" />}
+                {generatingCode ? "Creating" : "Create Device"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Hidden file inputs for native folder picker fallback */}
     <input
       ref={folderPickerRef}
       type="file"
