@@ -801,16 +801,10 @@ export default function ClientDashboardPage() {
 
           <div className="sb-card flex flex-col justify-between p-6">
             <div className="text-sm font-medium text-sb-fgMuted">New Endpoint</div>
-            <div className="mt-3 flex flex-col gap-2">
-              <button onClick={() => generateCode()} disabled={generatingCode} className="sb-btn-primary w-full">
-                {generatingCode ? <Spinner /> : <Plus className="h-4 w-4" />}
-                {generatingCode ? "Generating code" : "Protect a computer (Agent)"}
-              </button>
-              <button onClick={selfEnrollDevice} disabled={generatingCode} className="sb-btn-secondary w-full">
-                {generatingCode ? <Spinner /> : <Plus className="h-4 w-4" />}
-                {generatingCode ? "Creating" : "Quick start (Browser only)"}
-              </button>
-            </div>
+            <button onClick={() => generateCode()} disabled={generatingCode} className="sb-btn-primary mt-3 w-full">
+              {generatingCode ? <Spinner /> : <Plus className="h-4 w-4" />}
+              {generatingCode ? "Generating code" : "Protect a computer"}
+            </button>
           </div>
         </section>
 
