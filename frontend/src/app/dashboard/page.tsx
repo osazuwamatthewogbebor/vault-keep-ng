@@ -173,6 +173,7 @@ export default function ClientDashboardPage() {
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [detectedPlatform, setDetectedPlatform] = useState<DetectedPlatform | null>(null);
+  const [enrollView, setEnrollView] = useState<"agent" | "browser">("agent");
   const [targetOs, setTargetOs] = useState<TargetOS>("windows");
   const [targetArch, setTargetArch] = useState<TargetArch>("amd64");
   const [availableBins, setAvailableBins] = useState<{ vaultkeep: string[]; restic: string[] } | null>(null);
